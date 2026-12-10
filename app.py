@@ -22,6 +22,18 @@ S_VAL = np.array([0, 2, 3, 6, 7, 9, 10, 12, 13, 14, 16, 17, 19, 20, 21, 23, 24, 
 def map_score(x):
     return S_VAL[np.clip(np.searchsorted(S_UP, x, side="left"), 0, len(S_VAL) - 1)]
 
+def prob_to_american(p):
+    if p <= 0.1:
+        return "+99900"
+    if p >= 99.9:
+        return "-99900"
+    if p >= 50.0:
+        odds = -round((p / (100.0 - p)) * 100)
+        return f"{odds}"
+    else:
+        odds = round(((100.0 - p) / p) * 100)
+        return f"+{odds}"
+
 @st.cache_data(ttl=21600, show_spinner=False)
 def load_tr():
     urls = {
@@ -65,7 +77,7 @@ def get_metrics(tr, away, home):
             rh = ((0.565 - rz.loc[home, "S"] / 100.0) * 3.5) + (-to.loc[home, "S"] * 0.75)
     return ok, round(ap, 1), round(hp, 1), asd, hsd, pdlt, round(ra, 2), round(rh, 2)
 
-st.session_state.setdefault("gamelog", pd.DataFrame(columns=["Date", "Matchup", "Vegas Line", "Model Line", "Edge", "O/U", "Model Tot", "Tot Edge", "Best Play", "Tier", "Hit %"]))
+st.session_state.setdefault("gamelog", pd.DataFrame(columns=["Date", "Matchup", "Vegas Line", "Model Line", "Edge", "O/U", "Model Tot", "Tot Edge", "Away ML %", "Home ML %", "Fair ML", "Best Play", "Tier", "Hit %"]))
 st.session_state.setdefault("res", None)
 
 st.title("🏈 Degen Edge Sim")
@@ -146,6 +158,12 @@ with t_sim:
         mg, tot = sh - sa, sa + sh
         hc, ac = np.sum((mg + h_sprd) > 0), np.sum((mg + h_sprd) < 0)
         ov, un = np.sum(tot > ou_tot), np.sum(tot < ou_tot)
+        aw_cnt, hw_cnt = np.sum(sa > sh), np.sum(sh > sa)
+        ties = int(np.sum(sa == sh))
+        aw_p = aw_cnt / max(1, aw_cnt + hw_cnt) * 100
+        hw_p = hw_cnt / max(1, aw_cnt + hw_cnt) * 100
+        a_ml = prob_to_american(aw_p)
+        h_ml = prob_to_american(hw_p)
         h_cov = hc / max(1, hc + ac) * 100
         a_cov = ac / max(1, hc + ac) * 100
         ov_p = ov / max(1, ov + un) * 100
@@ -158,7 +176,7 @@ with t_sim:
         st.session_state.res = {
             "at": away_t, "ht": home_t, "as": a_sprd, "hs": h_sprd, "ou": ou_tot,
             "pa": pa, "ph": ph, "ps": pa - ph, "pt": pa + ph,
-            "aw": np.mean(sa > sh) * 100, "hw": np.mean(sh > sa) * 100,
+            "aw": aw_p, "hw": hw_p, "aml": a_ml, "hml": h_ml, "ties": ties,
             "ac": a_cov, "hc": h_cov, "ov": ov_p, "un": un_p,
             "bets": bets, "bb": bb, "bp": bp, "tr": tr_lbl,
             "ap": a_pwr, "hp": h_pwr, "av": a_veg, "hv": h_veg,
@@ -178,9 +196,17 @@ with t_sim:
             m2.metric("Model Line", f"{r['ps']:+.1f}", delta=f"{r['ps'] - r['hs']:+.1f} edge", delta_color="off")
             m3.metric("Model Total", f"{r['pt']:.1f}", delta=f"{r['pt'] - r['ou']:+.1f} edge", delta_color="off")
 
+            with st.container(border=True):
+                st.write("💰 Moneyline Win % & Fair Odds")
+                ml1, ml2 = st.columns(2)
+                ml1.metric(f"{r['at']} (Away)", f"{r['aw']:.1f}%", delta=f"Fair ML: {r['aml']}", delta_color="off")
+                ml2.metric(f"{r['ht']} (Home)", f"{r['hw']:.1f}%", delta=f"Fair ML: {r['hml']}", delta_color="off")
+                st.progress(min(1.0, max(0.0, r['aw'] / 100.0)))
+                st.caption(f"No-vig implied odds • Ties excluded: {r['ties']} of 10,000 sims ({r['ties']/100:.1f}%)")
+
             g1, g2 = st.columns(2)
             with g1.container(border=True):
-                st.write(f"🛡️ Spread Cover %\n\n• {r['at']} ({r['as']:+.1f}): {r['ac']:.1f}%\n\n• {r['ht']} ({r['hs']:+.1f}): {r['hc']:.1f}%\n\nWin %: {r['aw']:.1f}% / {r['hw']:.1f}%")
+                st.write(f"🛡️ Spread Cover %\n\n• {r['at']} ({r['as']:+.1f}): {r['ac']:.1f}%\n\n• {r['ht']} ({r['hs']:+.1f}): {r['hc']:.1f}%")
             with g2.container(border=True):
                 st.write(f"🔥 Game Total %\n\n• Over {r['ou']}: {r['ov']:.1f}%\n\n• Under {r['ou']}: {r['un']:.1f}%\n\nVegas O/U: {r['ou']}")
 
@@ -204,6 +230,9 @@ with t_sim:
                     "O/U": r["ou"],
                     "Model Tot": round(r["pt"], 1),
                     "Tot Edge": round(r["pt"] - r["ou"], 1),
+                    "Away ML %": round(r["aw"], 1),
+                    "Home ML %": round(r["hw"], 1),
+                    "Fair ML": f"{r['aml']} / {r['hml']}",
                     "Best Play": r["bb"],
                     "Tier": r["tr"],
                     "Hit %": round(r["bp"], 1)
