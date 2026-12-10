@@ -102,7 +102,7 @@ st.markdown(
             color: #fbbf24;
             font-weight: 700;
         }
-        /* Compact Inline Injury Recommendation Card */
+        /* Compact Inline Recommendation Card */
         .inj-card {
             background-color: #0f172a;
             border: 1px solid #334155;
@@ -125,6 +125,24 @@ st.markdown(
             margin-bottom: 8px;
             font-size: 0.72rem;
             color: #94a3b8;
+        }
+        .env-card {
+            background-color: #0f172a;
+            border: 1px solid #334155;
+            border-left: 3px solid #38bdf8;
+            border-radius: 8px;
+            padding: 6px 9px;
+            margin-top: -6px;
+            margin-bottom: 8px;
+            font-size: 0.73rem;
+            line-height: 1.36;
+            color: #cbd5e1;
+        }
+        .env-rec-bar {
+            color: #7dd3fc;
+            font-size: 0.71rem;
+            font-weight: 700;
+            margin-bottom: 2px;
         }
         .inj-rec-bar {
             color: #fbbf24;
@@ -322,9 +340,44 @@ ESPN_TEAM_MAP = {
     "Washington": "Washington Commanders",
 }
 
+# Stadium roof classification & default coordinates for live Open-Meteo wind/precip lookup
+TEAM_STADIUM_INFO = {
+    "Arizona": {"stadium": "State Farm Stadium", "indoor": True, "lat": 33.5276, "lon": -112.2626},
+    "Atlanta": {"stadium": "Mercedes-Benz Stadium", "indoor": True, "lat": 33.7554, "lon": -84.4010},
+    "Baltimore": {"stadium": "M&T Bank Stadium", "indoor": False, "lat": 39.2780, "lon": -76.6227},
+    "Buffalo": {"stadium": "Highmark Stadium", "indoor": False, "lat": 42.7738, "lon": -78.7870},
+    "Carolina": {"stadium": "Bank of America Stadium", "indoor": False, "lat": 35.2258, "lon": -80.8528},
+    "Chicago": {"stadium": "Soldier Field", "indoor": False, "lat": 41.8623, "lon": -87.6167},
+    "Cincinnati": {"stadium": "Paycor Stadium", "indoor": False, "lat": 39.0955, "lon": -84.5161},
+    "Cleveland": {"stadium": "Huntington Bank Field", "indoor": False, "lat": 41.5061, "lon": -81.6995},
+    "Dallas": {"stadium": "AT&T Stadium", "indoor": True, "lat": 32.7473, "lon": -97.0945},
+    "Denver": {"stadium": "Empower Field", "indoor": False, "lat": 39.7439, "lon": -105.0201},
+    "Detroit": {"stadium": "Ford Field", "indoor": True, "lat": 42.3400, "lon": -83.0456},
+    "Green Bay": {"stadium": "Lambeau Field", "indoor": False, "lat": 44.5013, "lon": -88.0622},
+    "Houston": {"stadium": "NRG Stadium", "indoor": True, "lat": 29.6847, "lon": -95.4107},
+    "Indianapolis": {"stadium": "Lucas Oil Stadium", "indoor": True, "lat": 39.7601, "lon": -86.1639},
+    "Jacksonville": {"stadium": "EverBank Stadium", "indoor": False, "lat": 30.3239, "lon": -81.6373},
+    "Kansas City": {"stadium": "GEHA Field at Arrowhead", "indoor": False, "lat": 39.0489, "lon": -94.4839},
+    "Las Vegas": {"stadium": "Allegiant Stadium", "indoor": True, "lat": 36.0909, "lon": -115.1833},
+    "LA Chargers": {"stadium": "SoFi Stadium", "indoor": True, "lat": 33.9535, "lon": -118.3392},
+    "LA Rams": {"stadium": "SoFi Stadium", "indoor": True, "lat": 33.9535, "lon": -118.3392},
+    "Miami": {"stadium": "Hard Rock Stadium", "indoor": False, "lat": 25.9580, "lon": -80.2389},
+    "Minnesota": {"stadium": "U.S. Bank Stadium", "indoor": True, "lat": 44.9735, "lon": -93.2575},
+    "New England": {"stadium": "Gillette Stadium", "indoor": False, "lat": 42.0909, "lon": -71.2643},
+    "New Orleans": {"stadium": "Caesars Superdome", "indoor": True, "lat": 29.9511, "lon": -90.0812},
+    "NY Giants": {"stadium": "MetLife Stadium", "indoor": False, "lat": 40.8135, "lon": -74.0745},
+    "NY Jets": {"stadium": "MetLife Stadium", "indoor": False, "lat": 40.8135, "lon": -74.0745},
+    "Philadelphia": {"stadium": "Lincoln Financial Field", "indoor": False, "lat": 39.9008, "lon": -75.1675},
+    "Pittsburgh": {"stadium": "Acrisure Stadium", "indoor": False, "lat": 40.4468, "lon": -80.0158},
+    "San Francisco": {"stadium": "Levi's Stadium", "indoor": False, "lat": 37.4033, "lon": -121.9694},
+    "Seattle": {"stadium": "Lumen Field", "indoor": False, "lat": 47.5952, "lon": -122.3316},
+    "Tampa Bay": {"stadium": "Raymond James Stadium", "indoor": False, "lat": 27.9759, "lon": -82.5033},
+    "Tennessee": {"stadium": "Nissan Stadium", "indoor": False, "lat": 36.1665, "lon": -86.7713},
+    "Washington": {"stadium": "Northwest Stadium", "indoor": False, "lat": 38.9076, "lon": -76.8645},
+}
+
 ACTIVE_INJURY_STATUSES = {"out", "doubtful", "questionable"}
 
-# Injury options include both point deduction AND automatic SD volatility multiplier
 INJURY_OPTIONS = {
     "No injuries (0.0) - Full active roster": {"pts": 0.0, "sd_mult": 1.00},
     "QB1 Out - Priced In (-1.5) - Line moved": {"pts": -1.5, "sd_mult": 1.15},
@@ -424,6 +477,121 @@ def fetch_nfl_injuries():
             })
         injuries_by_team[team_name] = players
     return injuries_by_team
+
+
+@st.cache_data(ttl=1800)
+def fetch_matchup_venue_and_weather(away_team: str, home_team: str):
+    """Checks ESPN's live NFL scoreboard for actual venue (including international/neutral sites)
+    and queries Open-Meteo for wind/precipitation if the venue is outdoors."""
+    away_full = ESPN_TEAM_MAP.get(away_team, away_team)
+    home_full = ESPN_TEAM_MAP.get(home_team, home_team)
+    default_info = TEAM_STADIUM_INFO.get(
+        home_team,
+        {"stadium": f"{home_team} Home Venue", "indoor": False, "lat": 39.8, "lon": -98.5},
+    )
+
+    venue_name = default_info["stadium"]
+    is_indoor = default_info["indoor"]
+    city_label = home_team
+    is_international = False
+
+    try:
+        sb_url = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
+        resp = requests.get(sb_url, timeout=6)
+        if resp.status_code == 200:
+            sb_data = resp.json()
+            for ev in sb_data.get("events", []):
+                comps = ev.get("competitions", [])
+                if not comps:
+                    continue
+                comp = comps[0]
+                competitors = [c.get("team", {}).get("displayName", "") for c in comp.get("competitors", [])]
+                if away_full in competitors and home_full in competitors:
+                    venue = comp.get("venue", {})
+                    if venue.get("fullName"):
+                        venue_name = venue["fullName"]
+                    if "indoor" in venue:
+                        is_indoor = bool(venue["indoor"])
+                    addr = venue.get("address", {})
+                    city = addr.get("city", "")
+                    country = addr.get("country", "USA")
+                    if city:
+                        city_label = f"{city}, {country}" if country and country not in ("USA", "United States") else city
+                    if country and country not in ("USA", "United States"):
+                        is_international = True
+                    break
+    except Exception:
+        pass
+
+    if is_indoor:
+        site_note = f"{venue_name} (Indoor Dome)"
+        if is_international:
+            site_note += f" - {city_label}"
+        return {
+            "weather_opt": "Dome / Calm (<10 mph) - Neutral",
+            "detail": site_note,
+        }
+
+    # Outdoor venue: pull current/upcoming wind & precipitation from Open-Meteo
+    wind_mph = 6.0
+    precip_mm = 0.0
+    try:
+        lat, lon = default_info["lat"], default_info["lon"]
+        w_url = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+            f"&current=wind_speed_10m,precipitation&wind_speed_unit=mph"
+        )
+        w_resp = requests.get(w_url, timeout=6)
+        if w_resp.status_code == 200:
+            curr = w_resp.json().get("current", {})
+            wind_mph = float(curr.get("wind_speed_10m", 6.0))
+            precip_mm = float(curr.get("precipitation", 0.0))
+    except Exception:
+        pass
+
+    intl_prefix = f"[Intl: {city_label}] " if is_international else ""
+    if wind_mph >= 20.0:
+        w_opt = "Severe Wind / Blizzard (20+ mph) - Heavy drag"
+    elif wind_mph >= 15.0 or precip_mm >= 1.5:
+        w_opt = "Windy / Rain / Snow (15-20 mph) - Run/FG impact"
+    elif wind_mph >= 10.0 or precip_mm > 0.0:
+        w_opt = "Breezy / Light Rain (10-15 mph) - Slight drag"
+    else:
+        w_opt = "Dome / Calm (<10 mph) - Neutral"
+
+    precip_txt = f", {precip_mm:.1f}mm precip" if precip_mm > 0 else ""
+    return {
+        "weather_opt": w_opt,
+        "detail": f"{intl_prefix}{venue_name} (Outdoor: ~{wind_mph:.0f} mph wind{precip_txt})",
+    }
+
+
+def evaluate_game_script_recommendation(away_team: str, home_team: str, a_st: dict, h_st: dict, home_spread: float, total_line: float):
+    """Recommends Game Script preset based on spread size, combined Off/Def PPG, and pace."""
+    avg_pace = (a_st["pace"] + h_st["pace"]) / 2.0
+    combined_off = a_st["off"] + h_st["off"]
+    combined_def = a_st["def"] + h_st["def"]
+
+    if abs(home_spread) >= 10.0:
+        fav = home_team if home_spread < 0 else away_team
+        return (
+            "Blowout 10+ Spread (-0.25) - Garbage time",
+            f"{fav} is a {abs(home_spread):.1f}-pt favorite (high late-game clock-bleed / backup risk)",
+        )
+    if total_line >= 49.0 or (combined_off >= 48.0 and avg_pace <= 27.2):
+        return (
+            "Shootout (+0.35) - High pace / pass heavy",
+            f"High combined Off ({combined_off:.1f} PPG) & fast {avg_pace:.1f}s pace",
+        )
+    if total_line <= 41.5 or (combined_def <= 40.0 and avg_pace >= 28.0):
+        return (
+            "Run Heavy / Clock Control (-0.15) - Fewer drives",
+            f"Stout defenses ({combined_def:.1f} PPG allowed) & slower {avg_pace:.1f}s pace",
+        )
+    return (
+        "Normal Game Play (+0.20) - Balanced flow",
+        f"Balanced Off/Def ({combined_off:.1f} vs {combined_def:.1f} PPG) & {avg_pace:.1f}s pace",
+    )
 
 
 def evaluate_injury_recommendation(team_injuries: list):
@@ -559,7 +727,6 @@ def run_simulation(
         + home_inj_cfg["pts"]
     )
 
-    # Backup QB / multi-starter variance automatically applied from injury dropdown
     std_away = away_stats["stdev"] * away_inj_cfg["sd_mult"]
     std_home = home_stats["stdev"] * home_inj_cfg["sd_mult"]
 
@@ -788,7 +955,7 @@ with tab_sim:
         )
         st.markdown("<div class='line-hint'>Combined game total</div>", unsafe_allow_html=True)
 
-    # 3. Injuries & Inline Recommendations (Compact 2-Column so zero scrolling is needed)
+    # 3. Injuries & Inline Recommendations (Compact 2-Column)
     st.markdown("<div class='sec-hdr'>3. Injuries & Recommendations</div>", unsafe_allow_html=True)
 
     away_full = ESPN_TEAM_MAP.get(away_team, away_team)
@@ -818,13 +985,49 @@ with tab_sim:
         )
         render_inline_team_injuries(home_team, home_inj_list, rec_home_inj, home_reason)
 
-    # 4. Weather & Game Script (Compact 2-Column directly above Run button)
+    # 4. Weather & Game Script with Live Venue/Dome/Weather & Off/Def Recommendations
     st.markdown("<div class='sec-hdr'>4. Environment & Script</div>", unsafe_allow_html=True)
+
+    venue_weather = fetch_matchup_venue_and_weather(away_team, home_team)
+    rec_weather_opt = venue_weather["weather_opt"]
+    rec_script_opt, script_reason = evaluate_game_script_recommendation(
+        away_team, home_team, a_st, h_st, home_spread, total_line
+    )
+
+    weather_keys = list(WEATHER_OPTIONS.keys())
+    script_keys = list(SCRIPT_OPTIONS.keys())
+
     e1, e2 = st.columns(2)
     with e1:
-        weather_label = st.selectbox("🌤️ Weather", list(WEATHER_OPTIONS.keys()))
+        weather_label = st.selectbox(
+            "🌤️ Weather",
+            weather_keys,
+            index=weather_keys.index(rec_weather_opt) if rec_weather_opt in weather_keys else 0,
+            key=f"wx_{away_team}_{home_team}",
+        )
+        short_wx_rec = rec_weather_opt.split(" - ")[0]
+        st.markdown(
+            f"<div class='env-card'>"
+            f"<div class='env-rec-bar'>💡 Pick: {short_wx_rec}</div>"
+            f"{venue_weather['detail']}"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
     with e2:
-        script_label = st.selectbox("📈 Game Script", list(SCRIPT_OPTIONS.keys()))
+        script_label = st.selectbox(
+            "📈 Game Script",
+            script_keys,
+            index=script_keys.index(rec_script_opt) if rec_script_opt in script_keys else 0,
+            key=f"sc_{away_team}_{home_team}_{home_spread}_{total_line}",
+        )
+        short_sc_rec = rec_script_opt.split(" - ")[0]
+        st.markdown(
+            f"<div class='env-card'>"
+            f"<div class='env-rec-bar'>💡 Pick: {short_sc_rec}</div>"
+            f"{script_reason}"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
 
     st.write("")
     if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True):
