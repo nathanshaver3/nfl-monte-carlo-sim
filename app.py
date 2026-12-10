@@ -3,7 +3,7 @@ import pandas as pd
 import numpy as np
 import requests
 from datetime import datetime
-from bs4 import BeautifulSoup
+from io import StringIO
 
 # ==========================================
 # PAGE CONFIG & MOBILE STYLING
@@ -144,23 +144,23 @@ def fetch_teamrankings_data():
     for key, url in urls.items():
         try:
             resp = requests.get(url, headers=headers, timeout=8)
-            soup = BeautifulSoup(resp.text, "html.parser")
-            table = soup.find("table")
-            if not table:
+            tables = pd.read_html(StringIO(resp.text))
+            if not tables:
                 continue
-            for row in table.find_all("tr")[1:]:
-                cols = [c.get_text(strip=True) for c in row.find_all("td")]
-                if len(cols) >= 3:
-                    team_raw = cols[1]
-                    if team_raw in stats:
-                        val_str = cols[2].replace("%", "").replace("+", "")
-                        try:
-                            val = float(val_str)
-                            if key == "rz":
-                                val = val / 100.0
-                            stats[team_raw][key] = val
-                        except ValueError:
-                            pass
+            df = tables[0]
+            if df.shape[1] < 3:
+                continue
+            for _, row in df.iterrows():
+                team_raw = str(row.iloc[1]).strip()
+                if team_raw in stats:
+                    val_str = str(row.iloc[2]).replace("%", "").replace("+", "").strip()
+                    try:
+                        val = float(val_str)
+                        if key == "rz":
+                            val = val / 100.0
+                        stats[team_raw][key] = val
+                    except ValueError:
+                        pass
         except Exception:
             pass
 
