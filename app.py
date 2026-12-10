@@ -94,22 +94,20 @@ S_VAL = np.array([0, 3, 6, 7, 10, 13, 14, 17, 20, 24, 28, 31, 35, 38, 42, 45, 49
 def map_score(x):
     return S_VAL[np.clip(np.searchsorted(S_UP, x, side="left"), 0, len(S_VAL) - 1)]
 
-# Compact mobile-friendly options with all 4 engine mechanics preserved
 INJURY_OPTIONS = [
-    ("Healthy (0.0)", 0.0, 0.0, 1.00, "Full strength — no adjustment."),
-    ("QB1 Out — Priced In (0.0 | +15% SD)", 0.0, 0.0, 1.15, "Baked into Vegas line; +15% backup QB variance."),
-    ("QB1 Out — Late Scratch (-4.5 | +15% SD)", -4.5, 0.0, 1.15, "Unpriced late scratch; -4.5 pts & +15% variance."),
-    ("WR1 / RB1 Out (-1.5 Off)", -1.5, 0.0, 1.00, "Unpriced skill star out; -1.5 own pts."),
-    ("Multiple Starters Out (-3.0 Off)", -3.0, 0.0, 1.05, "2+ unpriced starters out; -3.0 own pts."),
-    ("CB1 / Edge / LB Out (+1.5 Opp)", 0.0, 1.5, 1.00, "Key defender out; +1.5 pts to opponent."),
-    ("Multiple Defenders Out (+2.0 Opp)", 0.0, 2.0, 1.00, "2+ key defenders out; +2.0 pts to opponent.")
+    ("Healthy (0.0)", 0.0, 0.0, 1.00),
+    ("QB1 Out — Priced In (0.0 | +15% SD)", 0.0, 0.0, 1.15),
+    ("QB1 Out — Late Scratch (-4.5 | +15% SD)", -4.5, 0.0, 1.15),
+    ("WR1 / RB1 Out (-1.5 Off)", -1.5, 0.0, 1.00),
+    ("Multiple Starters Out (-3.0 Off)", -3.0, 0.0, 1.05),
+    ("CB1 / Edge / LB Out (+1.5 Opp)", 0.0, 1.5, 1.00),
+    ("Multiple Defenders Out (+2.0 Opp)", 0.0, 2.0, 1.00)
 ]
 
 INJ_LABELS = [x[0] for x in INJURY_OPTIONS]
 INJ_OWN = {x[0]: x[1] for x in INJURY_OPTIONS}
 INJ_OPP = {x[0]: x[2] for x in INJURY_OPTIONS}
 INJ_SDM = {x[0]: x[3] for x in INJURY_OPTIONS}
-INJ_SHORT = {x[0]: x[4] for x in INJURY_OPTIONS}
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def load_tr():
@@ -159,18 +157,18 @@ def load_espn_injuries():
 def get_weather_rec(home_t):
     venue = TEAM_CITY.get(home_t, home_t)
     if home_t in DOME_TEAMS:
-        return "Dome / Calm (0.0)", f"Indoor stadium ({venue}) — zero wind impact."
-    return "Check Kickoff Wind", f"Outdoor ({venue}) — use -1.0 (12–15 mph), -2.5 (16–20), -4.5 (20+)."
+        return "Dome / Calm (0.0)", f"Indoor ({venue}) — zero wind."
+    return "Check Kickoff Wind", f"Outdoor ({venue}) — pick wind tier."
 
 def get_script_rec(h_sprd, ou_tot, pace_d):
     abs_sprd = abs(h_sprd)
     if abs_sprd >= 10.0:
-        return "Blowout (-0.25)", f"Big spread ({abs_sprd:.1f} pts) — trailing team passes while leader runs clock."
+        return "Blowout (-0.25)", f"Big spread ({abs_sprd:.1f}) — clock-control script."
     if ou_tot >= 49.5 and pace_d <= -0.3:
-        return "Shootout (+0.35)", f"High total ({ou_tot}) + fast pace ({pace_d:+.2f}s) — correlated scoring."
+        return "Shootout (+0.35)", f"High total ({ou_tot}) + fast pace ({pace_d:+.2f}s)."
     if ou_tot <= 41.5 or pace_d >= 0.6:
-        return "Run Heavy (-0.15)", f"Low total ({ou_tot}) or slow pace ({pace_d:+.2f}s) — clock-control script."
-    return "Normal Script (+0.20)", f"Balanced line ({abs_sprd:.1f} sprd / {ou_tot} O/U) — standard correlation."
+        return "Run Heavy (-0.15)", f"Low total ({ou_tot}) or slow pace ({pace_d:+.2f}s)."
+    return "Normal Script (+0.20)", f"Balanced line ({abs_sprd:.1f} sprd / {ou_tot} O/U)."
 
 def suggest_preset(inj_list):
     if not inj_list:
@@ -183,15 +181,15 @@ def suggest_preset(inj_list):
     def_out = [p for p in out_players if p["pos"] in ["CB", "DE", "LB", "EDGE", "DT", "S", "DB", "DL"]]
 
     if qb_out:
-        return "QB1 Out — Priced In (0.0 | +15% SD)", f"QB {qb_out[0]['name']} Out (use Late Scratch if unpriced)."
+        return "QB1 Out — Priced In (0.0 | +15% SD)", f"QB {qb_out[0]['name']} Out (Late Scratch if unpriced)."
     if len(def_out) >= 2 and len(off_out) == 0:
-        return "Multiple Defenders Out (+2.0 Opp)", f"{len(def_out)} defenders Out/Doubtful (+2.0 opp pts)."
+        return "Multiple Defenders Out (+2.0 Opp)", f"{len(def_out)} defenders Out (+2.0 opp pts)."
     if len(off_out) >= 2:
-        return "Multiple Starters Out (-3.0 Off)", f"{len(off_out)} offensive starters Out/Doubtful."
+        return "Multiple Starters Out (-3.0 Off)", f"{len(off_out)} offensive starters Out."
     if off_out:
-        return "WR1 / RB1 Out (-1.5 Off)", f"{off_out[0]['pos']} {off_out[0]['name']} Out/Doubtful."
+        return "WR1 / RB1 Out (-1.5 Off)", f"{off_out[0]['pos']} {off_out[0]['name']} Out."
     if def_out:
-        return "CB1 / Edge / LB Out (+1.5 Opp)", f"{def_out[0]['pos']} {def_out[0]['name']} Out/Doubtful (+1.5 opp pts)."
+        return "CB1 / Edge / LB Out (+1.5 Opp)", f"{def_out[0]['pos']} {def_out[0]['name']} Out (+1.5 opp pts)."
     if q_players:
         return "Healthy (0.0)", f"{len(q_players)} Questionable — monitor pregame."
     return "Healthy (0.0)", "No key starters ruled out."
@@ -202,7 +200,7 @@ def render_team_injury_box(team_short, inj_data):
     rec_preset, rec_reason = suggest_preset(plist)
 
     if not plist:
-        html = f"<b>{team_short} Injuries:</b> Clean<br><b>Rec:</b> <code>{rec_preset}</code>"
+        html = f"<b>{team_short} Injuries:</b> Clean<br>💡 <b>Pick:</b> <code>{rec_preset}</code>"
     else:
         rows = []
         for p in plist[:5]:
@@ -212,13 +210,12 @@ def render_team_injury_box(team_short, inj_data):
         more = f" (+{len(plist)-5} more)" if len(plist) > 5 else ""
         html = (
             f"<b>{team_short} Injuries:</b> {' · '.join(rows)}{more}<br>"
-            f"<b>Rec:</b> <code>{rec_preset}</code> — {rec_reason}"
+            f"💡 <b>Pick:</b> <code>{rec_preset}</code> — {rec_reason}"
         )
     st.markdown(f"<div class='inj-card'>{html}</div>", unsafe_allow_html=True)
 
 def get_metrics(tr, away, home, ou_tot):
     ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
-    # Dynamic total-scaled standard deviation
     total_factor = 0.08 * (ou_tot - 45.0)
     asd = round(float(np.clip(9.6 + total_factor, 8.2, 12.8)), 1)
     hsd = round(float(np.clip(9.6 + total_factor, 8.2, 12.8)), 1)
@@ -227,7 +224,6 @@ def get_metrics(tr, away, home, ou_tot):
         o, d = tr["off"], tr["def"]
         if away in o.index and home in o.index:
             ok = True
-            # 50/50 Season (Home/Away split) + Last-3-Games Form Blend
             away_off_blend = 0.50 * (0.60 * o.loc[away, "S"] + 0.40 * o.loc[away, "A"]) + 0.50 * o.loc[away, "L3"]
             home_def_blend = 0.50 * (0.60 * d.loc[home, "S"] + 0.40 * d.loc[home, "H"]) + 0.50 * d.loc[home, "L3"]
 
@@ -237,7 +233,6 @@ def get_metrics(tr, away, home, ou_tot):
             ap = (away_off_blend + home_def_blend) / 2.0
             hp = (home_off_blend + away_def_blend) / 2.0
 
-            # Dynamic SD scaled by both recent team form volatility and Vegas O/U environment
             a_vol = 0.25 * abs(o.loc[away, "L3"] - o.loc[away, "S"])
             h_vol = 0.25 * abs(o.loc[home, "L3"] - o.loc[home, "S"])
             asd = round(float(np.clip(9.4 + a_vol + total_factor, 8.2, 12.8)), 1)
@@ -305,7 +300,6 @@ with tab_sim:
     if not ok:
         a_pwr, h_pwr = a_veg, h_veg
 
-    # Row: Weather / Wind + Game Script WITH live auto-recommendations directly underneath
     w1, w2 = st.columns(2)
     w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12–15 mph (-1.0)", -2.5: "16–20 mph (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
     s_map = {0.20: "Normal Script (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout (-0.25)"}
@@ -315,24 +309,20 @@ with tab_sim:
 
     with w1:
         wind = st.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x])
-        st.markdown(f"<div class='rec-pill'><b>Rec:</b> <code>{w_rec_lbl}</code><br>{w_rec_why}</div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='rec-pill'>💡 <b>Pick:</b> <code>{w_rec_lbl}</code><br>{w_rec_why}</div>", unsafe_allow_html=True)
 
     with w2:
         corr = st.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x])
-        st.markdown(f"<div class='rec-pill'><b>Rec:</b> <code>{s_rec_lbl}</code><br>{s_rec_why}</div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='rec-pill'>💡 <b>Pick:</b> <code>{s_rec_lbl}</code><br>{s_rec_why}</div>", unsafe_allow_html=True)
 
-    # Row: Per-team Injury dropdowns + short cue + live ESPN injury report & recommendation underneath
     i1, i2 = st.columns(2)
     with i1:
         a_inj_lbl = st.selectbox(f"{away_t} Injury", INJ_LABELS, key="a_inj_sel")
-        st.caption(INJ_SHORT[a_inj_lbl])
         render_team_injury_box(away_t, inj_data)
     with i2:
         h_inj_lbl = st.selectbox(f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
-        st.caption(INJ_SHORT[h_inj_lbl])
         render_team_injury_box(home_t, inj_data)
 
-    # Route offensive injury deductions to own team, defensive injury boosts to opponent
     a_net_inj = INJ_OWN[a_inj_lbl] + INJ_OPP[h_inj_lbl]
     h_net_inj = INJ_OWN[h_inj_lbl] + INJ_OPP[a_inj_lbl]
     a_sd_eff = a_sd * INJ_SDM[a_inj_lbl]
