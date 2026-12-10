@@ -9,27 +9,26 @@ st.set_page_config(page_title="Degen Edge Sim", page_icon="🏈", layout="center
 
 st.markdown("""
 <style>
-.block-container { padding-top: 1.1rem; padding-bottom: 2rem; max-width: 680px; }
+.block-container { padding-top: 1.0rem; padding-bottom: 2rem; max-width: 680px; }
 div[data-testid="stMetricValue"] { font-size: 1.35rem; }
-.rec-pill {
-    background-color: #161b22;
-    border-left: 3px solid #58a6ff;
-    border-radius: 6px;
-    padding: 6px 10px;
-    font-size: 0.78rem;
-    line-height: 1.35;
-    margin-top: 4px;
-    margin-bottom: 8px;
-}
-.inj-card {
+.live-card {
     background-color: #161b22;
     border: 1px solid #30363d;
     border-radius: 8px;
-    padding: 8px 10px;
-    font-size: 0.78rem;
-    line-height: 1.35;
+    padding: 9px 11px;
+    font-size: 0.79rem;
+    line-height: 1.4;
     margin-top: 4px;
     margin-bottom: 8px;
+}
+.live-card-hdr {
+    font-weight: 700;
+    color: #e6edf3;
+    margin-bottom: 3px;
+}
+.live-pick {
+    color: #7ee787;
+    font-weight: 600;
 }
 .badge-out { color: #ff6b6b; font-weight: 700; }
 .badge-q { color: #ffd43b; font-weight: 700; }
@@ -64,28 +63,39 @@ TEAM_TO_ESPN = {
     "Tennessee": "Tennessee Titans", "Washington": "Washington Commanders"
 }
 
-TEAM_CITY = {
-    "Arizona": "Glendale, AZ (Dome)", "Atlanta": "Atlanta, GA (Dome)",
-    "Baltimore": "Baltimore, MD", "Buffalo": "Orchard Park, NY",
-    "Carolina": "Charlotte, NC", "Chicago": "Chicago, IL",
-    "Cincinnati": "Cincinnati, OH", "Cleveland": "Cleveland, OH",
-    "Dallas": "Arlington, TX (Dome)", "Denver": "Denver, CO",
-    "Detroit": "Detroit, MI (Dome)", "Green Bay": "Green Bay, WI",
-    "Houston": "Houston, TX (Dome)", "Indianapolis": "Indianapolis, IN (Dome)",
-    "Jacksonville": "Jacksonville, FL", "Kansas City": "Kansas City, MO",
-    "Las Vegas": "Las Vegas, NV (Dome)", "LA Chargers": "Inglewood, CA (Dome)",
-    "LA Rams": "Inglewood, CA (Dome)", "Miami": "Miami Gardens, FL",
-    "Minnesota": "Minneapolis, MN (Dome)", "New England": "Foxborough, MA",
-    "New Orleans": "New Orleans, LA (Dome)", "NY Giants": "East Rutherford, NJ",
-    "NY Jets": "East Rutherford, NJ", "Philadelphia": "Philadelphia, PA",
-    "Pittsburgh": "Pittsburgh, PA", "San Francisco": "Santa Clara, CA",
-    "Seattle": "Seattle, WA", "Tampa Bay": "Tampa Bay, FL",
-    "Tennessee": "Nashville, TN", "Washington": "Landover, MD"
-}
-
-DOME_TEAMS = {
-    "Arizona", "Atlanta", "Dallas", "Detroit", "Houston", "Indianapolis",
-    "Las Vegas", "LA Chargers", "LA Rams", "Minnesota", "New Orleans"
+TEAM_COORDS = {
+    "Arizona": ("Glendale, AZ (Dome)", True, 33.5276, -112.2626),
+    "Atlanta": ("Atlanta, GA (Dome)", True, 33.7554, -84.4006),
+    "Baltimore": ("Baltimore, MD", False, 39.2780, -76.6227),
+    "Buffalo": ("Orchard Park, NY", False, 42.7738, -78.7870),
+    "Carolina": ("Charlotte, NC", False, 35.2258, -80.8528),
+    "Chicago": ("Chicago, IL", False, 41.8623, -87.6167),
+    "Cincinnati": ("Cincinnati, OH", False, 39.0955, -84.5161),
+    "Cleveland": ("Cleveland, OH", False, 41.5061, -81.6995),
+    "Dallas": ("Arlington, TX (Dome)", True, 32.7473, -97.0945),
+    "Denver": ("Denver, CO", False, 39.7439, -105.0201),
+    "Detroit": ("Detroit, MI (Dome)", True, 42.3400, -83.0456),
+    "Green Bay": ("Green Bay, WI", False, 44.5013, -88.0622),
+    "Houston": ("Houston, TX (Dome)", True, 29.6847, -95.4107),
+    "Indianapolis": ("Indianapolis, IN (Dome)", True, 39.7601, -86.1639),
+    "Jacksonville": ("Jacksonville, FL", False, 30.3239, -81.6373),
+    "Kansas City": ("Kansas City, MO", False, 39.0489, -94.4839),
+    "Las Vegas": ("Las Vegas, NV (Dome)", True, 36.0909, -115.1833),
+    "LA Chargers": ("Inglewood, CA (Dome)", True, 33.9535, -118.3390),
+    "LA Rams": ("Inglewood, CA (Dome)", True, 33.9535, -118.3390),
+    "Miami": ("Miami Gardens, FL", False, 25.9580, -80.2389),
+    "Minnesota": ("Minneapolis, MN (Dome)", True, 44.9736, -93.2575),
+    "New England": ("Foxborough, MA", False, 42.0909, -71.2643),
+    "New Orleans": ("New Orleans, LA (Dome)", True, 29.9511, -90.0812),
+    "NY Giants": ("East Rutherford, NJ", False, 40.8128, -74.0742),
+    "NY Jets": ("East Rutherford, NJ", False, 40.8128, -74.0742),
+    "Philadelphia": ("Philadelphia, PA", False, 39.9008, -75.1675),
+    "Pittsburgh": ("Pittsburgh, PA", False, 40.4468, -80.0158),
+    "San Francisco": ("Santa Clara, CA", False, 37.4033, -121.9694),
+    "Seattle": ("Seattle, WA", False, 47.5952, -122.3316),
+    "Tampa Bay": ("Tampa Bay, FL", False, 27.9759, -82.5033),
+    "Tennessee": ("Nashville, TN", False, 36.1665, -86.7713),
+    "Washington": ("Landover, MD", False, 38.9076, -76.8645)
 }
 
 S_UP = np.array([2.5, 4.5, 6.5, 8.5, 11.5, 13.5, 15.5, 18.5, 21.5, 25.5, 29.5, 32.5, 36.5, 39.5, 43.5, 46.5, 50.5, 53.5, 57.5, 60.5, 999.0], dtype=float)
@@ -133,6 +143,33 @@ def load_tr():
             out[k] = None
     return out
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_live_weather(home_t):
+    venue, is_dome, lat, lon = TEAM_COORDS.get(home_t, (home_t, False, 39.0, -94.5))
+    if is_dome:
+        return venue, True, None, None, "Dome / Calm (0.0)", "Indoor stadium — zero wind or precipitation impact."
+    try:
+        u = f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,wind_speed_10m,precipitation&temperature_unit=fahrenheit&wind_speed_unit=mph"
+        r = requests.get(u, timeout=8).json().get("current", {})
+        temp = r.get("temperature_2m")
+        wind = r.get("wind_speed_10m", 0.0)
+        precip = r.get("precipitation", 0.0)
+        if wind >= 20.0 or (precip > 0.05 and temp is not None and temp <= 33.0):
+            rec = "20+ mph / Snow (-4.5)"
+            why = f"Live: {temp:.0f}°F, {wind:.0f} mph wind — heavy wind/wintry impact."
+        elif wind >= 16.0:
+            rec = "16–20 mph (-2.5)"
+            why = f"Live: {temp:.0f}°F, {wind:.0f} mph wind — strong passing drag."
+        elif wind >= 12.0:
+            rec = "12–15 mph (-1.0)"
+            why = f"Live: {temp:.0f}°F, {wind:.0f} mph wind — mild deep-ball drag."
+        else:
+            rec = "Dome / Calm (0.0)"
+            why = f"Live: {temp:.0f}°F, {wind:.0f} mph wind — calm outdoor conditions."
+        return venue, False, temp, wind, rec, why
+    except Exception:
+        return venue, False, None, None, "Dome / Calm (0.0)", "Weather feed unavailable — verify pregame wind."
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_espn_injuries():
     url = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/injuries"
@@ -154,25 +191,19 @@ def load_espn_injuries():
         pass
     return data
 
-def get_weather_rec(home_t):
-    venue = TEAM_CITY.get(home_t, home_t)
-    if home_t in DOME_TEAMS:
-        return "Dome / Calm (0.0)", f"Indoor ({venue}) — zero wind."
-    return "Check Kickoff Wind", f"Outdoor ({venue}) — pick wind tier."
-
 def get_script_rec(h_sprd, ou_tot, pace_d):
     abs_sprd = abs(h_sprd)
     if abs_sprd >= 10.0:
-        return "Blowout (-0.25)", f"Big spread ({abs_sprd:.1f}) — clock-control script."
+        return "Blowout (-0.25)", f"Spread {abs_sprd:.1f} pts — trailing team passes while leader milks clock."
     if ou_tot >= 49.5 and pace_d <= -0.3:
-        return "Shootout (+0.35)", f"High total ({ou_tot}) + fast pace ({pace_d:+.2f}s)."
+        return "Shootout (+0.35)", f"High total ({ou_tot}) + fast pace ({pace_d:+.2f}s) — correlated scoring."
     if ou_tot <= 41.5 or pace_d >= 0.6:
-        return "Run Heavy (-0.15)", f"Low total ({ou_tot}) or slow pace ({pace_d:+.2f}s)."
-    return "Normal Script (+0.20)", f"Balanced line ({abs_sprd:.1f} sprd / {ou_tot} O/U)."
+        return "Run Heavy (-0.15)", f"Low total ({ou_tot}) or slow pace ({pace_d:+.2f}s) — clock-control script."
+    return "Normal Script (+0.20)", f"Balanced line ({abs_sprd:.1f} sprd / {ou_tot} O/U) — standard correlation."
 
 def suggest_preset(inj_list):
     if not inj_list:
-        return "Healthy (0.0)", "No Out/Questionable listed."
+        return "Healthy (0.0)", "No Out/Questionable players listed."
     out_players = [p for p in inj_list if p["status"].lower() in ["out", "doubtful"]]
     q_players = [p for p in inj_list if p["status"].lower() == "questionable"]
 
@@ -200,7 +231,7 @@ def render_team_injury_box(team_short, inj_data):
     rec_preset, rec_reason = suggest_preset(plist)
 
     if not plist:
-        html = f"<b>{team_short} Injuries:</b> Clean<br>💡 <b>Pick:</b> <code>{rec_preset}</code>"
+        body = "Clean — no Out/Questionable players listed."
     else:
         rows = []
         for p in plist[:5]:
@@ -208,11 +239,16 @@ def render_team_injury_box(team_short, inj_data):
             tag = "OUT" if p["status"].lower() == "out" else ("DBT" if p["status"].lower() == "doubtful" else "Q")
             rows.append(f"<span class='{cls}'>[{tag}]</span> {p['pos']} {p['name']}")
         more = f" (+{len(plist)-5} more)" if len(plist) > 5 else ""
-        html = (
-            f"<b>{team_short} Injuries:</b> {' · '.join(rows)}{more}<br>"
-            f"💡 <b>Pick:</b> <code>{rec_preset}</code> — {rec_reason}"
-        )
-    st.markdown(f"<div class='inj-card'>{html}</div>", unsafe_allow_html=True)
+        body = f"{' · '.join(rows)}{more}"
+
+    html = (
+        f"<div class='live-card'>"
+        f"<div class='live-card-hdr'>🏥 {team_short} Live Injury Report</div>"
+        f"{body}<br>"
+        f"<span class='live-pick'>💡 Recommended: {rec_preset}</span> — {rec_reason}"
+        f"</div>"
+    )
+    st.markdown(html, unsafe_allow_html=True)
 
 def get_metrics(tr, away, home, ou_tot):
     ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
@@ -271,7 +307,7 @@ if c_r.button("🔄 Reset", use_container_width=True):
 tab_sim, tab_log, tab_how = st.tabs(["🎯 Simulate", "📒 GameLog", "ℹ️ How It Works"])
 
 with tab_sim:
-    with st.spinner("Loading live stats & injury wire..."):
+    with st.spinner("Loading live stats, weather & injury wire..."):
         tr = load_tr()
         inj_data = load_espn_injuries()
 
@@ -300,29 +336,49 @@ with tab_sim:
     if not ok:
         a_pwr, h_pwr = a_veg, h_veg
 
+    # v10 Layout: Dropdowns first, followed by the full-width Live Recommendation Cards block
     w1, w2 = st.columns(2)
     w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12–15 mph (-1.0)", -2.5: "16–20 mph (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
     s_map = {0.20: "Normal Script (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout (-0.25)"}
 
-    w_rec_lbl, w_rec_why = get_weather_rec(home_t)
-    s_rec_lbl, s_rec_why = get_script_rec(h_sprd, ou_tot, pace_d)
-
-    with w1:
-        wind = st.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x])
-        st.markdown(f"<div class='rec-pill'>💡 <b>Pick:</b> <code>{w_rec_lbl}</code><br>{w_rec_why}</div>", unsafe_allow_html=True)
-
-    with w2:
-        corr = st.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x])
-        st.markdown(f"<div class='rec-pill'>💡 <b>Pick:</b> <code>{s_rec_lbl}</code><br>{s_rec_why}</div>", unsafe_allow_html=True)
+    wind = w1.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x])
+    corr = w2.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x])
 
     i1, i2 = st.columns(2)
-    with i1:
-        a_inj_lbl = st.selectbox(f"{away_t} Injury", INJ_LABELS, key="a_inj_sel")
+    a_inj_lbl = i1.selectbox(f"{away_t} Injury", INJ_LABELS, key="a_inj_sel")
+    h_inj_lbl = i2.selectbox(f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
+
+    # Live Recommendation Cards (v10 style: Weather & Game Script cards + Per-Team Injury cards)
+    venue, is_dome, temp, w_mph, w_rec_lbl, w_rec_why = load_live_weather(home_t)
+    s_rec_lbl, s_rec_why = get_script_rec(h_sprd, ou_tot, pace_d)
+
+    rc1, rc2 = st.columns(2)
+    with rc1:
+        st.markdown(
+            f"<div class='live-card'>"
+            f"<div class='live-card-hdr'>🌤️ {venue}</div>"
+            f"{w_rec_why}<br>"
+            f"<span class='live-pick'>💡 Recommended: {w_rec_lbl}</span>"
+            f"</div>",
+            unsafe_allow_html=True
+        )
+    with rc2:
+        st.markdown(
+            f"<div class='live-card'>"
+            f"<div class='live-card-hdr'>📋 Game Script Breakdown</div>"
+            f"{s_rec_why}<br>"
+            f"<span class='live-pick'>💡 Recommended: {s_rec_lbl}</span>"
+            f"</div>",
+            unsafe_allow_html=True
+        )
+
+    ic1, ic2 = st.columns(2)
+    with ic1:
         render_team_injury_box(away_t, inj_data)
-    with i2:
-        h_inj_lbl = st.selectbox(f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
+    with ic2:
         render_team_injury_box(home_t, inj_data)
 
+    # Engine math: route offensive deductions to own team, defensive boosts to opponent
     a_net_inj = INJ_OWN[a_inj_lbl] + INJ_OPP[h_inj_lbl]
     h_net_inj = INJ_OWN[h_inj_lbl] + INJ_OPP[a_inj_lbl]
     a_sd_eff = a_sd * INJ_SDM[a_inj_lbl]
