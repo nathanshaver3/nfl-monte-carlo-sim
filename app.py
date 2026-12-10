@@ -98,17 +98,33 @@ TEAM_COORDS = {
     "Washington": ("Landover, MD", False, 38.9076, -76.8645)
 }
 
-S_UP = np.array([2.5, 4.5, 6.5, 8.5, 11.5, 13.5, 15.5, 18.5, 21.5, 25.5, 29.5, 32.5, 36.5, 39.5, 43.5, 46.5, 50.5, 53.5, 57.5, 60.5, 999.0], dtype=float)
-S_VAL = np.array([0, 3, 6, 7, 10, 13, 14, 17, 20, 24, 28, 31, 35, 38, 42, 45, 49, 52, 56, 59, 63])
+# Fix #2: Expanded NFL key-number score table including realistic intermediate totals (16, 19, 21, 23, 27, 30, 34)
+# Prevents artificial step-clumping on 7-pt margins and reduces regulation tie inflation.
+S_UP = np.array([
+    2.0, 4.5, 6.5, 8.5, 11.5, 13.5, 15.2, 16.5, 18.2, 19.3,
+    20.8, 22.0, 23.3, 25.2, 26.5, 28.8, 30.2, 32.2, 33.6, 35.8,
+    38.8, 42.5, 45.8, 49.5, 53.0, 56.5, 60.0, 999.0
+], dtype=float)
+S_VAL = np.array([
+    0, 3, 6, 7, 10, 13, 14, 16, 17, 19,
+    20, 21, 23, 24, 26, 27, 28, 30, 31, 34,
+    35, 38, 42, 45, 49, 52, 56, 60
+])
 
 def map_score(x):
     return S_VAL[np.clip(np.searchsorted(S_UP, x, side="left"), 0, len(S_VAL) - 1)]
 
+def skew_draws(z_draws, skew_alpha=0.14):
+    """Applies mild right-skew (mean 0, std ~1) so median sits slightly below mean like real NFL scoring."""
+    z_skew = z_draws + skew_alpha * (z_draws ** 2 - 1.0)
+    return z_skew / np.sqrt(1.0 + 2.0 * (skew_alpha ** 2))
+
 def map_score_calibrated(target_mean, std_dev, z_draws):
-    """Calibrates pre-quantization shift so discrete map_score() matches target_mean without drift."""
-    raw_unshifted = np.maximum(0.0, target_mean + z_draws * std_dev)
+    """Applies right-skewed NFL scoring shape and calibrates pre-quantization shift to match target_mean."""
+    z_adj = skew_draws(z_draws)
+    raw_unshifted = np.maximum(0.0, target_mean + z_adj * std_dev)
     drift = float(np.mean(map_score(raw_unshifted))) - target_mean
-    calibrated = np.maximum(0.0, (target_mean - drift) + z_draws * std_dev)
+    calibrated = np.maximum(0.0, (target_mean - drift) + z_adj * std_dev)
     return map_score(calibrated)
 
 def prob_to_american(p):
@@ -120,7 +136,6 @@ def prob_to_american(p):
     odds = round(((1.0 - p_clip) / p_clip) * 100)
     return f"+{odds}"
 
-# Fix #2: Separate Priced-In vs Late-Scratch defensive presets so official report injuries don't double-count
 INJURY_OPTIONS = [
     ("Healthy (0.0)", 0.0, 0.0, 1.00),
     ("QB1 Out — Priced In (0.0 | +15% SD)", 0.0, 0.0, 1.15),
@@ -278,7 +293,6 @@ def get_metrics(tr, away, home, ou_tot):
         o, d = tr["off"], tr["def"]
         if away in o.index and home in o.index:
             ok = True
-            # Fix #4: Regress small-sample Home/Away splits (75% Season / 25% Venue Split) before 50/50 L3 blend
             away_off_blend = 0.50 * (0.75 * o.loc[away, "S"] + 0.25 * o.loc[away, "A"]) + 0.50 * o.loc[away, "L3"]
             home_def_blend = 0.50 * (0.75 * d.loc[home, "S"] + 0.25 * d.loc[home, "H"]) + 0.50 * d.loc[home, "L3"]
 
@@ -403,24 +417,32 @@ with tab_sim:
 
     if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True):
         rng = np.random.default_rng()
+        n_sims = 10000
         vw = 0.85
         am = max(3.0, vw * a_veg + (1 - vw) * a_pwr - pace_d * 0.225 + wind / 2.0 + reg_a + a_net_inj)
         hm = max(3.0, vw * h_veg + (1 - vw) * h_pwr - pace_d * 0.225 + wind / 2.0 + reg_h + h_net_inj)
 
-        z1, z2 = rng.standard_normal(10000), rng.standard_normal(10000)
+        z1, z2 = rng.standard_normal(n_sims), rng.standard_normal(n_sims)
         z_away = corr * z1 + np.sqrt(max(0.0, 1.0 - corr**2)) * z2
         z_home = z1
 
-        # Fix #1: Calibrated map_score() eliminates upward quantization drift
-        sa = map_score_calibrated(am, a_sd_eff, z_away)
-        sh = map_score_calibrated(hm, h_sd_eff, z_home)
+        # Fix #1 & #2: Right-skewed scoring + expanded NFL key-number table + drift calibration
+        sa_reg = map_score_calibrated(am, a_sd_eff, z_away)
+        sh_reg = map_score_calibrated(hm, h_sd_eff, z_home)
 
-        # Fix #3: Resolve regulation ties via overtime drive simulation for true Moneyline Win %
-        ties = (sa == sh)
-        ot_home_advantage = 0.5 + np.clip((hm - am) * 0.015, -0.15, 0.15)
-        ot_home_wins = rng.random(10000) < ot_home_advantage
-        away_win_pct = float(np.mean((sa > sh) | (ties & (~ot_home_wins))) * 100.0)
-        home_win_pct = 100.0 - away_win_pct
+        # Fix #3: Simulate Overtime scoring (+3 FG or +6 TD) on regulation ties and propagate into ATS & O/U
+        sa = sa_reg.copy()
+        sh = sh_reg.copy()
+        ties = (sa_reg == sh_reg)
+        if np.any(ties):
+            ot_home_prob = 0.5 + np.clip((hm - am) * 0.015, -0.15, 0.15)
+            ot_home_wins = rng.random(n_sims) < ot_home_prob
+            ot_pts = np.where(rng.random(n_sims) < 0.65, 3, 6)
+            sh = np.where(ties & ot_home_wins, sh + ot_pts, sh)
+            sa = np.where(ties & (~ot_home_wins), sa + ot_pts, sa)
+
+        away_win_pct = float(np.mean(sa > sh) * 100.0)
+        home_win_pct = float(np.mean(sh > sa) * 100.0)
 
         mg = sh - sa
         tot = sa + sh
@@ -523,8 +545,8 @@ with tab_how:
     ### How Degen Edge Sim Works
     * **Home Spread Convention:** Negative (`-`) = Home team is favored. Positive (`+`) = Home team is the underdog.
     * **85/15 Market Blend (50/50 Form):** Anchors 85% to Vegas implied totals and 15% to a 50/50 blend of regressed Season (`75% Szn / 25% Venue`) and Last-3-Games TeamRankings efficiency.
-    * **Calibrated Football Score Mapping:** Corrects `map_score()` quantization drift so simulated team means match intended projections without inflating totals.
+    * **Right-Skewed NFL Score Calibration:** Shapes score draws with realistic right-skew and maps onto an expanded NFL key-number table (`16, 19, 21, 23, 27, 30, 34` included) with mean-drift correction.
     * **Smart Injury Routing:** Distinguishes already-priced-in injuries (`QB1 Out — Priced In`, `Def Starters Out — Priced In`) from unpriced late scratches, routing defensive adjustments to the opponent.
-    * **Overtime-Resolved Moneyline:** Resolves regulation ties via simulated OT possession probabilities and displays fair American moneyline odds.
+    * **Overtime Score Propagation:** Resolves regulation ties with simulated OT scores (`+3` FG / `+6` TD) that flow through Moneyline, ATS Cover %, and Over/Under %.
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
