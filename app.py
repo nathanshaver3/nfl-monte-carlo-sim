@@ -17,9 +17,10 @@ html, body, [class*="css"] {
 }
 
 .block-container {
-    padding-top: 1.4rem !important;
+    padding-top: 3.5rem !important;
     padding-bottom: 3rem !important;
-    max-width: 760px;
+    max-width: 720px;
+    margin: 0 auto !important;
 }
 
 /* Header Banner */
@@ -27,35 +28,38 @@ html, body, [class*="css"] {
     background: linear-gradient(135deg, #0f172a 0%, #1e293b 60%, #064e3b 100%);
     border: 1px solid rgba(16, 185, 129, 0.35);
     border-radius: 16px;
-    padding: 18px 20px;
-    margin-bottom: 14px;
+    padding: 20px 22px;
+    margin-bottom: 16px;
+    text-align: center;
     box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.35);
 }
 .hero-title {
-    font-size: 1.55rem;
+    font-size: 1.65rem;
     font-weight: 800;
     color: #f8fafc;
     letter-spacing: -0.02em;
     margin: 0;
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 8px;
 }
 .hero-sub {
     font-size: 0.85rem;
     color: #94a3b8;
-    margin-top: 4px;
+    margin-top: 5px;
     margin-bottom: 0;
 }
 
 /* Status Pill */
 .status-pill {
-    display: inline-block;
-    padding: 5px 12px;
+    display: block;
+    text-align: center;
+    padding: 6px 12px;
     border-radius: 999px;
     font-size: 0.78rem;
     font-weight: 600;
-    margin-top: 6px;
+    margin-top: 8px;
 }
 .status-live {
     background: rgba(16, 185, 129, 0.14);
@@ -71,8 +75,9 @@ html, body, [class*="css"] {
 /* Best Play Hero Card */
 .pick-banner {
     border-radius: 14px;
-    padding: 16px 18px;
-    margin-bottom: 12px;
+    padding: 18px 20px;
+    margin-bottom: 14px;
+    text-align: center;
     border: 1px solid rgba(148, 163, 184, 0.25);
 }
 .tier-1 {
@@ -102,7 +107,7 @@ html, body, [class*="css"] {
 .badge-3 { background: #475569; color: #f8fafc; }
 
 .pick-title {
-    font-size: 1.45rem;
+    font-size: 1.5rem;
     font-weight: 800;
     color: #ffffff;
     margin: 2px 0;
@@ -200,10 +205,11 @@ html, body, [class*="css"] {
     padding: 5px;
     border-radius: 12px;
     border: 1px solid rgba(148, 163, 184, 0.18);
+    justify-content: center;
 }
 .stTabs [data-baseweb="tab"] {
     border-radius: 8px;
-    padding: 8px 14px;
+    padding: 8px 16px;
     font-weight: 600;
 }
 </style>
@@ -218,8 +224,8 @@ TEAMS = [
     "San Francisco", "Seattle", "Tampa Bay", "Tennessee", "Washington"
 ]
 
-# Exact game-by-game Home & Away points scored from Sheet 1 (Table36 -> Deviation tab)
-DEFAULT_SHEET1_SCORES = {
+# Background Sheet 1 / Deviation tab scores (STDEV.S across combined Home + Away games)
+SHEET1_SCORES = {
     "Arizona": ([7, 21, 16, 6, 17, 39], [26, 30, 24, 18, 33, 3, 7]),
     "Atlanta": ([3, 23, 23, 29, 17, 13], [13, 35, 45, 0, 14]),
     "Baltimore": ([17, 24, 13, 10, 20], [41, 34, 30, 10, 10, 33, 23]),
@@ -254,14 +260,12 @@ DEFAULT_SHEET1_SCORES = {
     "Washington": ([33, 13, 27, 27, 13, 22], [22, 20, 17, 24, 27, 20]),
 }
 
-st.session_state.setdefault("sheet1_scores", {k: (list(v[0]), list(v[1])) for k, v in DEFAULT_SHEET1_SCORES.items()})
 st.session_state.setdefault("gamelog", pd.DataFrame(columns=["Date", "Matchup", "Vegas Line", "Model Line", "Edge", "O/U", "Model Tot", "Tot Edge", "Away ML %", "Home ML %", "Fair ML", "Best Play", "Tier", "Hit %"]))
 st.session_state.setdefault("res", None)
 
 def calc_sheet1_stdev(team):
-    scores = st.session_state.sheet1_scores
-    if team in scores:
-        h_scores, a_scores = scores[team]
+    if team in SHEET1_SCORES:
+        h_scores, a_scores = SHEET1_SCORES[team]
         combined = h_scores + a_scores
         if len(combined) > 1:
             return round(float(np.std(combined, ddof=1)), 2)
@@ -284,14 +288,6 @@ def prob_to_american(p):
     else:
         odds = round(((100.0 - p) / p) * 100)
         return f"+{odds}"
-
-def calc_ml_ev(win_pct, odds):
-    if odds is None or odds == 0:
-        return None
-    p = win_pct / 100.0
-    profit = (100.0 / -odds) if odds < 0 else (odds / 100.0)
-    ev = (p * profit - (1.0 - p) * 1.0) * 100.0
-    return round(ev, 1)
 
 def pct_class(p):
     if p >= 56.0:
@@ -324,8 +320,7 @@ def load_tr():
     return out
 
 def get_metrics(tr, away, home):
-    # C5 = VLOOKUP(B5, Deviation!A:E, 5, FALSE) -> STDEV AWAY
-    # C7 = VLOOKUP(B7, Deviation!A:D, 4, FALSE) -> STDEV HOME
+    # Background C5 & C7 from Deviation / Sheet 1 Table36
     asd = calc_sheet1_stdev(away)
     hsd = calc_sheet1_stdev(home)
     ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
@@ -333,9 +328,8 @@ def get_metrics(tr, away, home):
         o, d = tr["off"], tr["def"]
         if away in o.index and home in o.index:
             ok = True
-            # D5 = AVERAGE(VLOOKUP(B5, Table_1[Team:Away], 6), VLOOKUP(B7, Table_1__2[Team:Home], 5))
+            # Background D5 & D7 from TeamRankings Offense & Defense venue splits
             ap = (o.loc[away, "A"] + d.loc[home, "H"]) / 2.0
-            # D7 = AVERAGE(VLOOKUP(B7, Offense!B:F, 5), VLOOKUP(B5, Defense!B:G, 6))
             hp = (o.loc[home, "H"] + d.loc[away, "A"]) / 2.0
     if tr.get("pace") is not None and away in tr["pace"].index and home in tr["pace"].index:
         p = tr["pace"]
@@ -347,17 +341,16 @@ def get_metrics(tr, away, home):
             rh = ((0.565 - rz.loc[home, "S"] / 100.0) * 3.5) + (-to.loc[home, "S"] * 0.75)
     return ok, round(ap, 1), round(hp, 1), asd, hsd, pdlt, round(ra, 2), round(rh, 2)
 
-# --- HERO HEADER ---
+# --- CENTERED HERO HEADER ---
 st.markdown("""
 <div class="hero-header">
     <div class="hero-title">🏈 DEGEN EDGE SIM</div>
-    <p class="hero-sub">10,000-Trial NFL Monte Carlo Betting Engine • Exact Excel Power &amp; Deviation Sync</p>
+    <p class="hero-sub">10,000-Trial NFL Monte Carlo Betting Engine</p>
 </div>
 """, unsafe_allow_html=True)
 
-t_sim, t_dev, t_log, t_how = st.tabs([
+t_sim, t_log, t_how = st.tabs([
     "🏈 Simulate",
-    "📊 Deviation",
     f"📒 GameLog ({len(st.session_state.gamelog)})",
     "ℹ️ How It Works"
 ])
@@ -383,7 +376,7 @@ with t_sim:
 
         if ok:
             st.markdown(
-                f'<div class="status-pill status-live">🟢 LIVE SYNC • {away_t}: Veg {a_veg:.1f} / Pwr {a_pwr} (SD {a_sd}) &nbsp;|&nbsp; {home_t}: Veg {h_veg:.1f} / Pwr {h_pwr} (SD {h_sd})</div>',
+                f'<div class="status-pill status-live">🟢 LIVE SYNC • {away_t}: Veg {a_veg:.1f} / Pwr {a_pwr} &nbsp;|&nbsp; {home_t}: Veg {h_veg:.1f} / Pwr {h_pwr}</div>',
                 unsafe_allow_html=True
             )
         else:
@@ -393,7 +386,7 @@ with t_sim:
             )
             a_pwr, h_pwr = a_veg, h_veg
 
-    with st.expander("🌦️ Situational Adjustments & Book ML Odds"):
+    with st.expander("🌦️ Situational Adjustments (Weather, Game Script, Injuries)"):
         w1, w2 = st.columns(2)
         w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12-15 mph Breeze (-1.0)", -2.5: "16-20 mph Windy (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
         s_map = {0.20: "Normal Game Play (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout 10+ (-0.25)"}
@@ -410,22 +403,7 @@ with t_sim:
         i1, i2 = st.columns(2)
         a_inj = i1.selectbox(f"{away_t} Injury", i_opts, format_func=lambda x: x[0])[1]
         h_inj = i2.selectbox(f"{home_t} Injury", i_opts, format_func=lambda x: x[0])[1]
-        m_in1, m_in2 = st.columns(2)
-        a_book_ml = m_in1.number_input(f"{away_t} Book ML (Optional)", value=0, step=5, help="Enter American odds e.g. +135 or -150 to compute ML EV%")
-        h_book_ml = m_in2.number_input(f"{home_t} Book ML (Optional)", value=0, step=5, help="Enter American odds e.g. -155 or +130 to compute ML EV%")
         qb_var = st.checkbox("Backup QB Volatility (+1.5 Std Dev)", False)
-
-    with st.expander("⚙️ Advanced Model Controls (D5 / D7 / C5 / C7 Overrides)"):
-        vw = st.slider("Vegas Market Weight (Default 85%)", 0.0, 1.0, 0.85, 0.05)
-        o1, o2 = st.columns(2)
-        a_pwr = o1.number_input(f"{away_t} Power (D5)", value=float(a_pwr), step=0.5)
-        a_sd = o1.number_input(f"{away_t} Std Dev (C5)", value=float(a_sd), step=0.05)
-        h_pwr = o2.number_input(f"{home_t} Power (D7)", value=float(h_pwr), step=0.5)
-        h_sd = o2.number_input(f"{home_t} Std Dev (C7)", value=float(h_sd), step=0.05)
-        pace_d = st.number_input("Pace Delta (sec/play)", value=float(pace_d), step=0.1)
-        if st.button("📡 Refresh Live TeamRankings Feed", use_container_width=True):
-            st.cache_data.clear()
-            st.rerun()
 
     b1, b2 = st.columns([3, 1])
     run_btn = b1.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True)
@@ -434,6 +412,7 @@ with t_sim:
         st.rerun()
 
     if run_btn:
+        vw = 0.85
         rng = np.random.default_rng()
         am = max(3.0, vw * a_veg + (1 - vw) * a_pwr - pace_d * 0.225 + wind / 2.0 + reg_a + a_inj)
         hm = max(3.0, vw * h_veg + (1 - vw) * h_pwr - pace_d * 0.225 + wind / 2.0 + reg_h + h_inj)
@@ -450,8 +429,6 @@ with t_sim:
         hw_p = hw_cnt / max(1, aw_cnt + hw_cnt) * 100
         a_ml = prob_to_american(aw_p)
         h_ml = prob_to_american(hw_p)
-        a_ev = calc_ml_ev(aw_p, a_book_ml)
-        h_ev = calc_ml_ev(hw_p, h_book_ml)
         h_cov = hc / max(1, hc + ac) * 100
         a_cov = ac / max(1, hc + ac) * 100
         ov_p = ov / max(1, ov + un) * 100
@@ -471,11 +448,9 @@ with t_sim:
             "at": away_t, "ht": home_t, "as": a_sprd, "hs": h_sprd, "ou": ou_tot,
             "pa": pa, "ph": ph, "ps": pa - ph, "pt": pa + ph,
             "aw": aw_p, "hw": hw_p, "aml": a_ml, "hml": h_ml, "ties": ties,
-            "a_bml": a_book_ml, "h_bml": h_book_ml, "a_ev": a_ev, "h_ev": h_ev,
             "ac": a_cov, "hc": h_cov, "ov": ov_p, "un": un_p,
             "bets": bets, "bb": bb, "bp": bp, "tr": tr_lbl, "tr_cls": tr_cls, "bd_cls": bd_cls,
             "ap": a_pwr, "hp": h_pwr, "av": a_veg, "hv": h_veg,
-            "asd": a_sd, "hsd": h_sd,
             "w": wind, "ai": a_inj, "hi": h_inj
         }
 
@@ -512,25 +487,23 @@ with t_sim:
         </div>
         """, unsafe_allow_html=True)
 
-        # --- DEDICATED MONEYLINE WIN % & FAIR ODDS CARD ---
-        a_ev_tag = f" &nbsp;|&nbsp; EV: <b>{r['a_ev']:+.1f}%</b>" if r["a_ev"] is not None else ""
-        h_ev_tag = f" &nbsp;|&nbsp; EV: <b>{r['h_ev']:+.1f}%</b>" if r["h_ev"] is not None else ""
+        # --- MONEYLINE HIT PERCENTAGE & FAIR ODDS CARD ---
         st.markdown(f"""
         <div class="mkt-card" style="margin-bottom: 12px;">
-            <div class="mkt-hdr">💰 Moneyline Win % &amp; Fair No-Vig Odds</div>
+            <div class="mkt-hdr">💰 Moneyline Hit % &amp; Fair Odds</div>
             <div class="mkt-row">
                 <span><b>{r['at']}</b> (Away)</span>
-                <span><span class="mkt-pct" style="color:#38bdf8;">{r['aw']:.1f}%</span> &nbsp;•&nbsp; Fair: <b>{r['aml']}</b>{a_ev_tag}</span>
+                <span><span class="mkt-pct" style="color:#38bdf8;">{r['aw']:.1f}%</span> &nbsp;•&nbsp; Fair ML: <b>{r['aml']}</b></span>
             </div>
             <div class="mkt-row">
                 <span><b>{r['ht']}</b> (Home)</span>
-                <span><span class="mkt-pct" style="color:#10b981;">{r['hw']:.1f}%</span> &nbsp;•&nbsp; Fair: <b>{r['hml']}</b>{h_ev_tag}</span>
+                <span><span class="mkt-pct" style="color:#10b981;">{r['hw']:.1f}%</span> &nbsp;•&nbsp; Fair ML: <b>{r['hml']}</b></span>
             </div>
             <div class="ml-bar-wrap">
                 <div class="ml-bar-away" style="width:{r['aw']:.1f}%;"></div>
                 <div class="ml-bar-home" style="width:{r['hw']:.1f}%;"></div>
             </div>
-            <div style="font-size:0.75rem; color:#94a3b8;">Normalized excluding ties ({r['ties']} ties in 10,000 sims • {r['ties']/100:.1f}%)</div>
+            <div style="font-size:0.75rem; color:#94a3b8;">Based on 10,000 sims • Ties excluded: {r['ties']} ({r['ties']/100:.1f}%)</div>
         </div>
         """, unsafe_allow_html=True)
 
@@ -572,8 +545,7 @@ with t_sim:
             st.bar_chart(pd.DataFrame({"Hit %": list(r["bets"].values())}, index=list(r["bets"].keys())), height=195)
 
             reasons = [
-                f"Power Ratings (D5/D7): {r['at']} {r['ap']:.1f} vs {r['ht']} {r['hp']:.1f} (Vegas: {r['av']:.1f} / {r['hv']:.1f})",
-                f"Deviation Std Dev (C5/C7): {r['at']} {r['asd']:.2f} vs {r['ht']} {r['hsd']:.2f}"
+                f"Power Ratings project {r['at']} {r['ap']:.1f} vs {r['ht']} {r['hp']:.1f} (Vegas implied: {r['av']:.1f} / {r['hv']:.1f})"
             ]
             if r["w"] < 0:
                 reasons.append(f"Weather penalty applied ({r['w']:+.1f} pts)")
@@ -601,38 +573,6 @@ with t_sim:
                 st.session_state.gamelog = pd.concat([st.session_state.gamelog, row], ignore_index=True)
                 st.toast("Saved to GameLog!", icon="✅")
 
-with t_dev:
-    st.subheader("📊 Deviation & Sheet 1 Table")
-    st.caption("Mirrors your Excel Sheet 1 (Table36) & Deviation tab (`STDEV.S` across combined Home + Away scores)")
-
-    with st.expander("➕ Log New Weekly Game Score (Updates STDEV.S Live)", expanded=True):
-        u1, u2, u3 = st.columns([2, 1, 1])
-        upd_team = u1.selectbox("Select Team", TEAMS, key="dev_team")
-        upd_loc = u2.selectbox("Venue", ["Home", "Away"], key="dev_loc")
-        upd_pts = u3.number_input("Points Scored", min_value=0, max_value=80, value=24, step=1, key="dev_pts")
-        if st.button("Add Game Score to Sheet 1", type="primary", use_container_width=True):
-            h_list, a_list = st.session_state.sheet1_scores[upd_team]
-            if upd_loc == "Home":
-                h_list.append(int(upd_pts))
-            else:
-                a_list.append(int(upd_pts))
-            st.toast(f"Added {upd_pts} pts ({upd_loc}) for {upd_team}!", icon="✅")
-            st.rerun()
-
-    dev_rows = []
-    for tm in TEAMS:
-        h_s, a_s = st.session_state.sheet1_scores[tm]
-        sd_val = calc_sheet1_stdev(tm)
-        dev_rows.append({
-            "TEAM": tm,
-            "AVG HOME": round(float(np.mean(h_s)), 1) if h_s else 0.0,
-            "AVG AWAY": round(float(np.mean(a_s)), 1) if a_s else 0.0,
-            "STDEV HOME (C7)": sd_val,
-            "STDEV AWAY (C5)": sd_val,
-            "Games": len(h_s) + len(a_s)
-        })
-    st.dataframe(pd.DataFrame(dev_rows), use_container_width=True, hide_index=True)
-
 with t_log:
     st.subheader("📒 Saved Picks & Edges")
     if len(st.session_state.gamelog) > 0:
@@ -652,12 +592,12 @@ with t_how:
     st.subheader("ℹ️ How It Works")
     with st.container(border=True):
         st.markdown("##### 1. Matchup & Sportsbook Lines")
-        st.write("Select the Away and Home teams, then enter the sportsbook's Home Spread and Game O/U Total. The app automatically converts those lines into Vegas implied team totals.")
+        st.write("Select the Away and Home teams, then enter the sportsbook's Home Spread and Game O/U Total. The engine automatically converts those lines into Vegas implied team totals.")
     with st.container(border=True):
-        st.markdown("##### 2. Exact Excel Engine Sync (`D5`, `D7`, `C5`, `C7`)")
-        st.write("• **Power Rankings (`D5` & `D7`):** Blends live TeamRankings venue splits—averaging Away Offense with Home Defense for the road team, and Home Offense with Away Defense for the home team.")
-        st.write("• **Standard Deviations (`C5` & `C7`):** Pulls `STDEV.S` across each team's combined Home and Away game scores from the `📊 Deviation` tab, then snaps all 10,000 simulated outcomes onto discrete NFL key numbers.")
+        st.markdown("##### 2. Automated Power, Pace & Volatility Engine")
+        st.write("• **Live Power & Pace Sync:** Automatically blends 85% Vegas market efficiency with 15% live TeamRankings venue-split offense/defense power rankings, pace, and red-zone/turnover regression.")
+        st.write("• **Team Volatility & Key Numbers:** Automatically calculates each team's historical scoring standard deviation in the background and maps all 10,000 simulated outcomes onto discrete NFL key numbers.")
     with st.container(border=True):
-        st.markdown("##### 3. Moneyline Fair Odds & Confidence Tiers")
-        st.write("• **Moneyline Card:** Normalizes straight-up win probabilities (excluding ties) to display fair no-vig American odds—plus EV% if you enter sportsbook ML prices.")
+        st.markdown("##### 3. Moneyline Hit % & Confidence Tiers")
+        st.write("• **Moneyline Hit %:** Shows each team's straight-up win probability across 10,000 simulations alongside fair no-vig American odds.")
         st.write("• **Confidence Tiers:** **Tier 1 (56.0%+)** Strong edge • **Tier 2 (53.5–55.9%)** Actionable lean above 52.4% (-110) break-even • **Tier 3 (<53.5%)** Pass.")
