@@ -102,12 +102,19 @@ with t_sim:
         w1, w2 = st.columns(2)
         w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12-15 mph Breeze (-1.0)", -2.5: "16-20 mph Windy (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
         s_map = {0.20: "Normal Game Play (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout 10+ (-0.25)"}
-        i_map = {0.0: "Healthy / Priced In (0.0)", -1.5: "Priced-In QB Out (-1.5)", -3.0: "Key Cluster (-3.0)", -4.5: "Late QB Scratch (-4.5)", 1.5: "Starter Back (+1.5)"}
+        i_opts = [
+            ("No injuries (0.0)", 0.0),
+            ("QB1 Out — Priced In (-1.5)", -1.5),
+            ("QB1 Out (Not Priced In) (-4.5)", -4.5),
+            ("Elite WR1 / RB1 Out (-1.5)", -1.5),
+            ("Multiple Key Starters Out (-3.0)", -3.0),
+            ("Pass Rusher / CB1 Out (-1.0)", -1.0),
+        ]
         wind = w1.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x])
         corr = w2.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x])
         i1, i2 = st.columns(2)
-        a_inj = i1.selectbox(f"{away_t} Injury", list(i_map.keys()), format_func=lambda x: i_map[x])
-        h_inj = i2.selectbox(f"{home_t} Injury", list(i_map.keys()), format_func=lambda x: i_map[x])
+        a_inj = i1.selectbox(f"{away_t} Injury", i_opts, format_func=lambda x: x[0])[1]
+        h_inj = i2.selectbox(f"{home_t} Injury", i_opts, format_func=lambda x: x[0])[1]
         qb_var = st.checkbox("Backup QB Volatility (+1.5 Std Dev)", False)
 
     with st.expander("⚙️ Advanced Model Controls"):
