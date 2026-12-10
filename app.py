@@ -405,7 +405,8 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
             "rec_lbl": "Dome / Calm (0.0)",
             "why": "Indoor dome — zero wind, cold, or precipitation impact.",
             "severe_weather": False,
-            "wind_impact": False
+            "wind_impact": False,
+            "wx_reason_short": ""
         }
 
     try:
@@ -430,7 +431,8 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
                 "rec_lbl": "Dome / Calm (0.0)",
                 "why": "Outside 16-day forecast window — verify closer to kickoff.",
                 "severe_weather": False,
-                "wind_impact": False
+                "wind_impact": False,
+                "wx_reason_short": ""
             }
 
         start_hr = dt_stadium.hour
@@ -452,6 +454,7 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
 
         eff_wind = max(avg_wind, avg_wind + 0.35 * max(0.0, max_gust - avg_wind))
         is_wintry_or_heavy = (max_precip >= 0.08 or max_pprob >= 65) and (avg_temp <= 34.0 or max_precip >= 0.20)
+        is_steady_rain = (max_pprob >= 70) or (max_precip >= 0.05)
 
         cond_summary = f"{avg_temp:.0f}°F · {avg_wind:.0f} mph wind (gusts {max_gust:.0f} mph) · {max_pprob}% precip"
 
@@ -460,21 +463,30 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
                 "venue": venue, "is_dome": False, "kickoff_display": kickoff_display, "tz_abbr": s_abbr,
                 "rec_val": -4.5, "rec_lbl": "20+ mph / Snow (-4.5)",
                 "why": f"{cond_summary} — severe wind/snow suppresses deep passing & FG range.",
-                "severe_weather": True, "wind_impact": True
+                "severe_weather": True, "wind_impact": True,
+                "wx_reason_short": "severe stadium wind/snow"
             }
         elif eff_wind >= 16.0 or is_wintry_or_heavy:
             return {
                 "venue": venue, "is_dome": False, "kickoff_display": kickoff_display, "tz_abbr": s_abbr,
                 "rec_val": -2.5, "rec_lbl": "16–20 mph (-2.5)",
                 "why": f"{cond_summary} — strong wind/wet turf favors ground game.",
-                "severe_weather": True, "wind_impact": True
+                "severe_weather": True, "wind_impact": True,
+                "wx_reason_short": "strong stadium wind/heavy precip"
             }
-        elif eff_wind >= 12.0:
+        elif eff_wind >= 12.0 or is_steady_rain:
+            reason_note = (
+                f"high rain chance ({max_pprob}%) & slick turf create wet-ball passing drag."
+                if (is_steady_rain and eff_wind < 12.0)
+                else "mild crosswind/wet-turf drag on deep throws."
+            )
+            short_tag = f"{max_pprob}% stadium rain" if (is_steady_rain and eff_wind < 12.0) else "stadium wind/rain"
             return {
                 "venue": venue, "is_dome": False, "kickoff_display": kickoff_display, "tz_abbr": s_abbr,
                 "rec_val": -1.0, "rec_lbl": "12–15 mph (-1.0)",
-                "why": f"{cond_summary} — mild crosswind drag on deep throws.",
-                "severe_weather": False, "wind_impact": True
+                "why": f"{cond_summary} — {reason_note}",
+                "severe_weather": False, "wind_impact": True,
+                "wx_reason_short": short_tag
             }
         else:
             cold_note = " (brisk temps, calm air)" if avg_temp <= 36.0 else ""
@@ -482,14 +494,16 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
                 "venue": venue, "is_dome": False, "kickoff_display": kickoff_display, "tz_abbr": s_abbr,
                 "rec_val": 0.0, "rec_lbl": "Dome / Calm (0.0)",
                 "why": f"{cond_summary} — clean outdoor conditions{cold_note}.",
-                "severe_weather": False, "wind_impact": False
+                "severe_weather": False, "wind_impact": False,
+                "wx_reason_short": ""
             }
     except Exception:
         return {
             "venue": venue, "is_dome": False, "kickoff_display": kickoff_display, "tz_abbr": s_abbr,
             "rec_val": 0.0, "rec_lbl": "Dome / Calm (0.0)",
             "why": "Weather feed unavailable — verify pregame stadium wind.",
-            "severe_weather": False, "wind_impact": False
+            "severe_weather": False, "wind_impact": False,
+            "wx_reason_short": ""
         }
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -514,7 +528,7 @@ def load_espn_injuries():
     return data
 
 def get_script_rec(h_sprd, ou_tot, pace_d, wx_info):
-    """Analyzes Vegas line, team pace, AND stadium kickoff weather to recommend Game Script correlation."""
+    """Analyzes Vegas line, team pace, AND stadium kickoff weather/rain to recommend Game Script correlation."""
     abs_sprd = abs(h_sprd)
     if wx_info.get("severe_weather"):
         return -0.15, "Run Heavy (-0.15)", f"Stadium weather ({wx_info['rec_lbl']}) forces run-heavy, clock-bleeding script."
@@ -522,9 +536,11 @@ def get_script_rec(h_sprd, ou_tot, pace_d, wx_info):
         return -0.25, "Blowout (-0.25)", f"Wide spread ({abs_sprd:.1f} pts) — trailing team passes while leader milks clock."
     if ou_tot >= 49.5 and pace_d <= -0.3 and not wx_info.get("wind_impact"):
         return 0.35, "Shootout (+0.35)", f"High total ({ou_tot}) + fast pace ({pace_d:+.2f}s) in clean weather — correlated scoring."
-    if ou_tot <= 41.5 or pace_d >= 0.6 or wx_info.get("wind_impact"):
-        wx_tag = " + stadium wind" if wx_info.get("wind_impact") else ""
-        return -0.15, "Run Heavy (-0.15)", f"Low total ({ou_tot}) / slow pace ({pace_d:+.2f}s){wx_tag} — ball-control script."
+    if wx_info.get("wind_impact"):
+        wx_desc = wx_info.get("wx_reason_short") or "stadium weather"
+        return -0.15, "Run Heavy (-0.15)", f"Wet turf / {wx_desc} increases ball-security risk & favors ground-heavy script."
+    if ou_tot <= 41.5 or pace_d >= 0.6:
+        return -0.15, "Run Heavy (-0.15)", f"Low total ({ou_tot}) / slow pace ({pace_d:+.2f}s) — ball-control script."
     return 0.20, "Normal Script (+0.20)", f"Balanced line ({abs_sprd:.1f} sprd / {ou_tot} O/U) & clean conditions — standard correlation."
 
 def suggest_preset(inj_list):
@@ -878,7 +894,7 @@ with tab_log:
 with tab_how:
     st.markdown("""
     ### How Degen Lab Sim Works
-    * **Auto-Resolved Stadium Kickoff & Forecast:** Automatically detects the home team's stadium, indoor/dome status, local timezone, and ESPN kickoff date/hour—displaying it in the pinned matchup bar and feeding the 3-hour kickoff weather forecast into both the **Weather** and **Game Script** live cards.
+    * **Auto-Resolved Stadium Kickoff & Forecast:** Automatically detects the home team's stadium, indoor/dome status, local timezone, and ESPN kickoff date/hour—displaying it in the pinned matchup bar and feeding wind, snow, and high rain probability (`>= 70%`) into both the **Weather** and **Game Script** live cards.
     * **Home Spread Convention:** Negative (`-`) = Home team is favored. Positive (`+`) = Home team is the underdog.
     * **85/15 Market Blend (50/50 Form):** Anchors 85% to Vegas implied totals and 15% to a 50/50 blend of regressed Season (`75% Szn / 25% Venue`) and Last-3-Games TeamRankings efficiency.
     * **Right-Skewed NFL Score Calibration:** Shapes score draws with realistic right-skew and maps onto an expanded NFL key-number table (`16, 19, 21, 23, 26, 27, 30, 34` included) with mean-drift correction.
