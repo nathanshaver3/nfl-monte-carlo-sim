@@ -10,54 +10,84 @@ st.set_page_config(page_title="Degen Lab Sim", page_icon="🏈", layout="centere
 
 st.markdown("""
 <style>
-.block-container { padding-top: 1.0rem; padding-bottom: 2.2rem; max-width: 700px; }
-div[data-testid="stMetricValue"] { font-size: 1.35rem; font-weight: 700; }
+/* Mobile-first compact spacing so banner & controls stay visible above the fold */
+header[data-testid="stHeader"] { height: 2.2rem; }
+.block-container {
+    padding-top: 2.35rem !important;
+    padding-bottom: 2.0rem !important;
+    padding-left: 0.75rem !important;
+    padding-right: 0.75rem !important;
+    max-width: 640px;
+}
+div[data-testid="stMetricValue"] { font-size: 1.25rem; font-weight: 700; }
 
-/* Theme-Safe High-Contrast Cards (Explicit Text & Surface Colors for Light + Dark Mode) */
+/* Compact Mobile-Friendly Header Banner (Theme-Safe High Contrast) */
 .lab-banner {
     background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%) !important;
     border: 1px solid #334155 !important;
     border-left: 5px solid #22c55e !important;
     border-radius: 10px;
-    padding: 13px 16px;
-    margin-bottom: 10px;
-    color: #f8fafc !important;
+    padding: 9px 13px;
+    margin-bottom: 8px;
+    color: #ffffff !important;
 }
 .lab-title {
-    font-size: 1.55rem;
+    font-size: 1.32rem;
     font-weight: 800;
     color: #ffffff !important;
     letter-spacing: -0.02em;
+    line-height: 1.2;
     margin: 0;
 }
 .lab-sub {
-    font-size: 0.80rem;
+    font-size: 0.74rem;
     color: #cbd5e1 !important;
-    margin-top: 3px;
+    margin-top: 2px;
+    line-height: 1.3;
 }
 
-/* Live Recommendation Cards — Self-Contained Dark Slate Surface with Crisp Light Text */
+/* Pinned Info Strip (Theme-Safe High Contrast) */
+.pinned-strip {
+    background-color: #161b22 !important;
+    border: 1px solid #30363d !important;
+    border-left: 3px solid #3b82f6 !important;
+    border-radius: 8px;
+    padding: 8px 11px;
+    font-size: 0.76rem;
+    line-height: 1.45;
+    color: #e2e8f0 !important;
+    margin-top: 4px;
+    margin-bottom: 10px;
+}
+.pinned-strip b {
+    color: #ffffff !important;
+}
+.pinned-code {
+    background-color: #0f172a !important;
+    color: #7dd3fc !important;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-family: monospace;
+    font-size: 0.73rem;
+}
+
+/* Live Recommendation Cards — Self-Contained High-Contrast Surface */
 .live-card {
     background-color: #161b22 !important;
     border: 1px solid #30363d !important;
     border-radius: 8px;
-    padding: 10px 12px;
-    font-size: 0.80rem;
-    line-height: 1.48;
+    padding: 9px 11px;
+    font-size: 0.78rem;
+    line-height: 1.44;
     margin-top: 4px;
-    margin-bottom: 10px;
+    margin-bottom: 9px;
     color: #e6edf3 !important;
 }
 .live-card-hdr {
     font-weight: 700;
     color: #ffffff !important;
-    margin-bottom: 3px;
-    font-size: 0.84rem;
-}
-.live-meta {
-    color: #9ba3b0 !important;
-    font-size: 0.76rem;
-    margin-bottom: 4px;
+    margin-bottom: 2px;
+    font-size: 0.82rem;
 }
 .live-body {
     color: #e6edf3 !important;
@@ -73,18 +103,18 @@ div[data-testid="stMetricValue"] { font-size: 1.35rem; font-weight: 700; }
 .tier-card-t1 {
     background: linear-gradient(135deg, #064e3b 0%, #065f46 100%) !important;
     border: 2px solid #10b981 !important;
-    box-shadow: 0 4px 16px rgba(16, 185, 129, 0.25);
+    box-shadow: 0 4px 16px rgba(16, 185, 129, 0.28);
     border-radius: 12px;
-    padding: 14px 16px;
+    padding: 13px 15px;
     margin: 10px 0 8px 0;
     color: #ffffff !important;
 }
 .tier-card-t2 {
     background: linear-gradient(135deg, #78350f 0%, #92400e 100%) !important;
     border: 2px solid #f59e0b !important;
-    box-shadow: 0 4px 16px rgba(245, 158, 11, 0.25);
+    box-shadow: 0 4px 16px rgba(245, 158, 11, 0.26);
     border-radius: 12px;
-    padding: 14px 16px;
+    padding: 13px 15px;
     margin: 10px 0 8px 0;
     color: #ffffff !important;
 }
@@ -92,7 +122,7 @@ div[data-testid="stMetricValue"] { font-size: 1.35rem; font-weight: 700; }
     background: linear-gradient(135deg, #1e293b 0%, #334155 100%) !important;
     border: 1.5px solid #64748b !important;
     border-radius: 12px;
-    padding: 14px 16px;
+    padding: 13px 15px;
     margin: 10px 0 8px 0;
     color: #ffffff !important;
 }
@@ -101,8 +131,8 @@ div[data-testid="stMetricValue"] { font-size: 1.35rem; font-weight: 700; }
     background-color: #10b981 !important;
     color: #052e16 !important;
     font-weight: 800;
-    font-size: 0.72rem;
-    padding: 2px 10px;
+    font-size: 0.70rem;
+    padding: 2px 9px;
     border-radius: 999px;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -112,8 +142,8 @@ div[data-testid="stMetricValue"] { font-size: 1.35rem; font-weight: 700; }
     background-color: #fbbf24 !important;
     color: #451a03 !important;
     font-weight: 800;
-    font-size: 0.72rem;
-    padding: 2px 10px;
+    font-size: 0.70rem;
+    padding: 2px 9px;
     border-radius: 999px;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -123,28 +153,28 @@ div[data-testid="stMetricValue"] { font-size: 1.35rem; font-weight: 700; }
     background-color: #cbd5e1 !important;
     color: #0f172a !important;
     font-weight: 800;
-    font-size: 0.72rem;
-    padding: 2px 10px;
+    font-size: 0.70rem;
+    padding: 2px 9px;
     border-radius: 999px;
     letter-spacing: 0.04em;
     text-transform: uppercase;
 }
 .tier-main-pick {
-    font-size: 1.32rem;
+    font-size: 1.24rem;
     font-weight: 800;
     color: #ffffff !important;
-    margin-top: 6px;
+    margin-top: 5px;
     margin-bottom: 4px;
 }
 .tier-stats-row {
-    font-size: 0.85rem;
+    font-size: 0.82rem;
     color: #f1f5f9 !important;
     font-weight: 600;
 }
 .tier-why-txt {
-    font-size: 0.80rem;
+    font-size: 0.78rem;
     color: #e2e8f0 !important;
-    margin-top: 6px;
+    margin-top: 5px;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -303,7 +333,7 @@ def load_tr():
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def load_espn_schedule():
-    """Fetches current NFL scoreboard schedule to auto-fill exact kickoff date & time for the matchup."""
+    """Fetches current NFL scoreboard schedule to auto-resolve exact kickoff date & time."""
     url = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
     sched = {}
     try:
@@ -328,7 +358,7 @@ def load_espn_schedule():
     return sched
 
 def get_auto_kickoff_stadium_dt(away_t, home_t, sched):
-    """Auto-determines kickoff date & hour in the home stadium's local timezone."""
+    """Resolves kickoff date & hour in the home stadium's local timezone automatically."""
     _, _, _, _, stadium_tz_str = TEAM_COORDS.get(home_t, (home_t, False, 39.0, -94.5, "America/New_York"))
     st_tz = ZoneInfo(stadium_tz_str)
 
@@ -373,7 +403,7 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
             "tz_abbr": s_abbr,
             "rec_val": 0.0,
             "rec_lbl": "Dome / Calm (0.0)",
-            "why": "Indoor climate-controlled stadium — zero wind, cold, or precipitation impact.",
+            "why": "Indoor dome — zero wind, cold, or precipitation impact.",
             "severe_weather": False,
             "wind_impact": False
         }
@@ -398,7 +428,7 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
                 "tz_abbr": s_abbr,
                 "rec_val": 0.0,
                 "rec_lbl": "Dome / Calm (0.0)",
-                "why": "Kickoff date outside 16-day forecast window — verify closer to kickoff.",
+                "why": "Outside 16-day forecast window — verify closer to kickoff.",
                 "severe_weather": False,
                 "wind_impact": False
             }
@@ -590,13 +620,12 @@ st.session_state.setdefault("gamelog", pd.DataFrame(columns=[
     "Away Cover %", "Home Cover %", "Over %", "Under %", "Best Play", "Tier", "Hit %"
 ]))
 st.session_state.setdefault("res", None)
-st.session_state.setdefault("last_matchup_key", None)
 
-# Header Banner + Visible Sync & Reset Buttons
+# Compact Mobile-Friendly Header Banner + Visible Sync & Reset Buttons
 st.markdown(
     "<div class='lab-banner'>"
     "<div class='lab-title'>🏈 Degen Lab Sim</div>"
-    "<div class='lab-sub'>10,000-Trial Calibrated NFL Monte Carlo Engine · Live Stadium Weather & Injury Intelligence</div>"
+    "<div class='lab-sub'>10,000-Trial Calibrated NFL Monte Carlo Engine</div>"
     "</div>",
     unsafe_allow_html=True
 )
@@ -606,7 +635,6 @@ if b_sync.button("🔄 Sync Live Data", use_container_width=True):
     st.rerun()
 if b_reset.button("🧹 Reset Simulator", use_container_width=True):
     st.session_state.res = None
-    st.session_state.last_matchup_key = None
     st.rerun()
 
 tab_sim, tab_log, tab_how = st.tabs(["🎯 Simulate", "📒 GameLog", "ℹ️ How It Works"])
@@ -620,21 +648,6 @@ with tab_sim:
     c1, c2 = st.columns(2)
     away_t = c1.selectbox("Away Team", TEAMS, index=20)
     home_t = c2.selectbox("Home Team", TEAMS, index=21)
-
-    # Auto-fill Kickoff Date, Hour, and Stadium Timezone from Home Team Location & ESPN Schedule
-    auto_d, auto_t, st_tz_str, found_on_sched = get_auto_kickoff_stadium_dt(away_t, home_t, sched)
-    st_tz_abbr = TZ_SHORT.get(st_tz_str, "Local")
-    matchup_key = f"{away_t}@{home_t}"
-
-    if st.session_state.last_matchup_key != matchup_key:
-        st.session_state["ko_date_input"] = auto_d
-        st.session_state["ko_time_input"] = auto_t
-        st.session_state.last_matchup_key = matchup_key
-
-    k1, k2, k3 = st.columns([1.25, 1.15, 1.10])
-    game_date = k1.date_input("Kickoff Date", key="ko_date_input")
-    kickoff_time = k2.time_input(f"Kickoff ({st_tz_abbr})", key="ko_time_input", step=timedelta(minutes=5))
-    k3.text_input("Stadium TZ", value=f"{st_tz_abbr} ({st_tz_str.split('/')[-1].replace('_', ' ')})", disabled=True)
 
     c3, c4 = st.columns(2)
     h_sprd = c3.number_input("Home Team Spread", value=4.5, step=0.5, format="%.1f")
@@ -653,30 +666,42 @@ with tab_sim:
     else:
         fav_txt = f"Pick'em (0.0) — {away_t} @ {home_t}"
 
-    st.caption(f"📌 **{fav_txt}** · **85% Vegas / 15% Power (50/50 Szn+L3)** · {away_t} Pwr `{a_pwr}` (SD `{a_sd}`) | {home_t} Pwr `{h_pwr}` (SD `{h_sd}`) | Pace `{pace_d:+.2f}s`")
+    # Auto-resolve Kickoff Date, Hour & Stadium TZ cleanly without extra input widgets
+    auto_d, auto_t, st_tz_str, found_on_sched = get_auto_kickoff_stadium_dt(away_t, home_t, sched)
+    wx_info = load_kickoff_weather(
+        home_t,
+        auto_d.strftime("%Y-%m-%d"),
+        auto_t.strftime("%H:%M")
+    )
+    sched_src = "ESPN Kickoff" if found_on_sched else "Est. Kickoff"
+
+    # Pinned Info Strip containing Matchup Line, Power Ratings, Pace, and Kickoff Date/Time/TZ
+    st.markdown(
+        f"<div class='pinned-strip'>"
+        f"📌 <b>{fav_txt}</b> · <b>85% Vegas / 15% Power (50/50 Szn+L3)</b> · "
+        f"{away_t} Pwr <span class='pinned-code'>{a_pwr}</span> (SD <span class='pinned-code'>{a_sd}</span>) | "
+        f"{home_t} Pwr <span class='pinned-code'>{h_pwr}</span> (SD <span class='pinned-code'>{h_sd}</span>) | "
+        f"Pace <span class='pinned-code'>{pace_d:+.2f}s</span><br>"
+        f"🕒 <b>{wx_info['kickoff_display']}</b> ({sched_src}) · 🏟️ {wx_info['venue']}"
+        f"</div>",
+        unsafe_allow_html=True
+    )
     if not ok:
         a_pwr, h_pwr = a_veg, h_veg
 
-    # Analyze stadium kickoff forecast & how it influences game script
-    wx_info = load_kickoff_weather(
-        home_t,
-        game_date.strftime("%Y-%m-%d"),
-        kickoff_time.strftime("%H:%M")
-    )
+    # Stadium kickoff forecast feeds into Game Script recommendation
     s_rec_val, s_rec_lbl, s_rec_why = get_script_rec(h_sprd, ou_tot, pace_d, wx_info)
 
     w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12–15 mph (-1.0)", -2.5: "16–20 mph (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
     s_map = {0.20: "Normal Script (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout (-0.25)"}
 
-    # V18 2x2 Grid Layout with each Live Recommendation Card directly below its associated dropdown
+    # Clean V18 2x2 Grid Layout with each Live Recommendation Card directly below its associated dropdown
     w1, w2 = st.columns(2)
     with w1:
         wind = st.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x])
-        sched_tag = "Auto-filled from ESPN" if found_on_sched else "Home stadium local time"
         st.markdown(
             f"<div class='live-card'>"
-            f"<div class='live-card-hdr'>🌤️ {wx_info['venue']}</div>"
-            f"<div class='live-meta'>🕒 {wx_info['kickoff_display']} · {sched_tag}</div>"
+            f"<div class='live-card-hdr'>🌤️ Kickoff Forecast ({wx_info['tz_abbr']})</div>"
             f"<div class='live-body'>{wx_info['why']}</div>"
             f"<span class='live-pick'>💡 Recommended: {wx_info['rec_lbl']}</span>"
             f"</div>",
@@ -853,7 +878,7 @@ with tab_log:
 with tab_how:
     st.markdown("""
     ### How Degen Lab Sim Works
-    * **Auto-Filled Stadium Kickoff & Forecast:** Automatically detects the home team's stadium, indoor/dome status, local timezone, and ESPN kickoff date/hour—then pulls the 3-hour kickoff weather window and feeds wind/precipitation impact into both the **Weather** and **Game Script** live cards.
+    * **Auto-Resolved Stadium Kickoff & Forecast:** Automatically detects the home team's stadium, indoor/dome status, local timezone, and ESPN kickoff date/hour—displaying it in the pinned matchup bar and feeding the 3-hour kickoff weather forecast into both the **Weather** and **Game Script** live cards.
     * **Home Spread Convention:** Negative (`-`) = Home team is favored. Positive (`+`) = Home team is the underdog.
     * **85/15 Market Blend (50/50 Form):** Anchors 85% to Vegas implied totals and 15% to a 50/50 blend of regressed Season (`75% Szn / 25% Venue`) and Last-3-Games TeamRankings efficiency.
     * **Right-Skewed NFL Score Calibration:** Shapes score draws with realistic right-skew and maps onto an expanded NFL key-number table (`16, 19, 21, 23, 26, 27, 30, 34` included) with mean-drift correction.
