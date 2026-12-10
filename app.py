@@ -581,15 +581,13 @@ with tab_sim:
         tier = get_confidence_tier(best_prob)
         edge_vs_be = best_prob - 52.4
 
+        why_lines = [
+            f"- **Top Model Play:** **{best_pick}** at **{best_prob:.1f}%** ({tier})",
+            f"- **Edge vs. -110 Break-Even (52.4%):** **{edge_vs_be:+.1f}%**",
+            f"- **Projected Total vs. Market:** **{res['proj_total']:.1f}** vs. **{meta['total_line']}** ({res['proj_total'] - meta['total_line']:+.1f} pts)",
+        ]
         st.markdown("#### 🧠 Why This Pick?")
-        st.write(
-            f"- **Top Model Play:** **{best_pick}** at **{best_prob:.1f}%** ({tier})
-"
-            f"- **Edge vs. -110 Break-Even (52.4%):** **{edge_vs_be:+.1f}%**
-"
-            f"- **Projected Total vs. Market:** **{res['proj_total']:.1f}** vs. **{meta['total_line']}** "
-            f"({res['proj_total'] - meta['total_line']:+.1f} pts)"
-        )
+        st.markdown("\n".join(why_lines))
 
         # Probability Bar Chart vs Break-Even & Tier 1 Thresholds
         chart_df = pd.DataFrame({
