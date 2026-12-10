@@ -3,7 +3,8 @@ import numpy as np
 import pandas as pd
 import requests
 from io import StringIO
-from datetime import datetime
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 st.set_page_config(page_title="Degen Edge Sim", page_icon="🏈", layout="centered")
 
@@ -19,7 +20,7 @@ div[data-testid="stMetricValue"] { font-size: 1.35rem; }
     font-size: 0.79rem;
     line-height: 1.4;
     margin-top: 4px;
-    margin-bottom: 8px;
+    margin-bottom: 10px;
 }
 .live-card-hdr {
     font-weight: 700;
@@ -63,43 +64,73 @@ TEAM_TO_ESPN = {
     "Tennessee": "Tennessee Titans", "Washington": "Washington Commanders"
 }
 
+# (Venue, IsDome, Lat, Lon, Stadium IANA Timezone)
 TEAM_COORDS = {
-    "Arizona": ("Glendale, AZ (Dome)", True, 33.5276, -112.2626),
-    "Atlanta": ("Atlanta, GA (Dome)", True, 33.7554, -84.4006),
-    "Baltimore": ("Baltimore, MD", False, 39.2780, -76.6227),
-    "Buffalo": ("Orchard Park, NY", False, 42.7738, -78.7870),
-    "Carolina": ("Charlotte, NC", False, 35.2258, -80.8528),
-    "Chicago": ("Chicago, IL", False, 41.8623, -87.6167),
-    "Cincinnati": ("Cincinnati, OH", False, 39.0955, -84.5161),
-    "Cleveland": ("Cleveland, OH", False, 41.5061, -81.6995),
-    "Dallas": ("Arlington, TX (Dome)", True, 32.7473, -97.0945),
-    "Denver": ("Denver, CO", False, 39.7439, -105.0201),
-    "Detroit": ("Detroit, MI (Dome)", True, 42.3400, -83.0456),
-    "Green Bay": ("Green Bay, WI", False, 44.5013, -88.0622),
-    "Houston": ("Houston, TX (Dome)", True, 29.6847, -95.4107),
-    "Indianapolis": ("Indianapolis, IN (Dome)", True, 39.7601, -86.1639),
-    "Jacksonville": ("Jacksonville, FL", False, 30.3239, -81.6373),
-    "Kansas City": ("Kansas City, MO", False, 39.0489, -94.4839),
-    "Las Vegas": ("Las Vegas, NV (Dome)", True, 36.0909, -115.1833),
-    "LA Chargers": ("Inglewood, CA (Dome)", True, 33.9535, -118.3390),
-    "LA Rams": ("Inglewood, CA (Dome)", True, 33.9535, -118.3390),
-    "Miami": ("Miami Gardens, FL", False, 25.9580, -80.2389),
-    "Minnesota": ("Minneapolis, MN (Dome)", True, 44.9736, -93.2575),
-    "New England": ("Foxborough, MA", False, 42.0909, -71.2643),
-    "New Orleans": ("New Orleans, LA (Dome)", True, 29.9511, -90.0812),
-    "NY Giants": ("East Rutherford, NJ", False, 40.8128, -74.0742),
-    "NY Jets": ("East Rutherford, NJ", False, 40.8128, -74.0742),
-    "Philadelphia": ("Philadelphia, PA", False, 39.9008, -75.1675),
-    "Pittsburgh": ("Pittsburgh, PA", False, 40.4468, -80.0158),
-    "San Francisco": ("Santa Clara, CA", False, 37.4033, -121.9694),
-    "Seattle": ("Seattle, WA", False, 47.5952, -122.3316),
-    "Tampa Bay": ("Tampa Bay, FL", False, 27.9759, -82.5033),
-    "Tennessee": ("Nashville, TN", False, 36.1665, -86.7713),
-    "Washington": ("Landover, MD", False, 38.9076, -76.8645)
+    "Arizona": ("Glendale, AZ (Dome)", True, 33.5276, -112.2626, "America/Phoenix"),
+    "Atlanta": ("Atlanta, GA (Dome)", True, 33.7554, -84.4006, "America/New_York"),
+    "Baltimore": ("Baltimore, MD", False, 39.2780, -76.6227, "America/New_York"),
+    "Buffalo": ("Orchard Park, NY", False, 42.7738, -78.7870, "America/New_York"),
+    "Carolina": ("Charlotte, NC", False, 35.2258, -80.8528, "America/New_York"),
+    "Chicago": ("Chicago, IL", False, 41.8623, -87.6167, "America/Chicago"),
+    "Cincinnati": ("Cincinnati, OH", False, 39.0955, -84.5161, "America/New_York"),
+    "Cleveland": ("Cleveland, OH", False, 41.5061, -81.6995, "America/New_York"),
+    "Dallas": ("Arlington, TX (Dome)", True, 32.7473, -97.0945, "America/Chicago"),
+    "Denver": ("Denver, CO", False, 39.7439, -105.0201, "America/Denver"),
+    "Detroit": ("Detroit, MI (Dome)", True, 42.3400, -83.0456, "America/Detroit"),
+    "Green Bay": ("Green Bay, WI", False, 44.5013, -88.0622, "America/Chicago"),
+    "Houston": ("Houston, TX (Dome)", True, 29.6847, -95.4107, "America/Chicago"),
+    "Indianapolis": ("Indianapolis, IN (Dome)", True, 39.7601, -86.1639, "America/Indiana/Indianapolis"),
+    "Jacksonville": ("Jacksonville, FL", False, 30.3239, -81.6373, "America/New_York"),
+    "Kansas City": ("Kansas City, MO", False, 39.0489, -94.4839, "America/Chicago"),
+    "Las Vegas": ("Las Vegas, NV (Dome)", True, 36.0909, -115.1833, "America/Los_Angeles"),
+    "LA Chargers": ("Inglewood, CA (Dome)", True, 33.9535, -118.3390, "America/Los_Angeles"),
+    "LA Rams": ("Inglewood, CA (Dome)", True, 33.9535, -118.3390, "America/Los_Angeles"),
+    "Miami": ("Miami Gardens, FL", False, 25.9580, -80.2389, "America/New_York"),
+    "Minnesota": ("Minneapolis, MN (Dome)", True, 44.9736, -93.2575, "America/Chicago"),
+    "New England": ("Foxborough, MA", False, 42.0909, -71.2643, "America/New_York"),
+    "New Orleans": ("New Orleans, LA (Dome)", True, 29.9511, -90.0812, "America/Chicago"),
+    "NY Giants": ("East Rutherford, NJ", False, 40.8128, -74.0742, "America/New_York"),
+    "NY Jets": ("East Rutherford, NJ", False, 40.8128, -74.0742, "America/New_York"),
+    "Philadelphia": ("Philadelphia, PA", False, 39.9008, -75.1675, "America/New_York"),
+    "Pittsburgh": ("Pittsburgh, PA", False, 40.4468, -80.0158, "America/New_York"),
+    "San Francisco": ("Santa Clara, CA", False, 37.4033, -121.9694, "America/Los_Angeles"),
+    "Seattle": ("Seattle, WA", False, 47.5952, -122.3316, "America/Los_Angeles"),
+    "Tampa Bay": ("Tampa Bay, FL", False, 27.9759, -82.5033, "America/New_York"),
+    "Tennessee": ("Nashville, TN", False, 36.1665, -86.7713, "America/Chicago"),
+    "Washington": ("Landover, MD", False, 38.9076, -76.8645, "America/New_York")
 }
 
-# Fix #2: Expanded NFL key-number score table including realistic intermediate totals (16, 19, 21, 23, 27, 30, 34)
-# Prevents artificial step-clumping on 7-pt margins and reduces regulation tie inflation.
+USER_TIMEZONES = {
+    "Pacific (PT)": "America/Los_Angeles",
+    "Mountain (MT)": "America/Denver",
+    "Central (CT)": "America/Chicago",
+    "Eastern (ET)": "America/New_York",
+    "Alaska (AKT)": "America/Anchorage",
+    "Hawaii (HT)": "Pacific/Honolulu"
+}
+
+TZ_SHORT = {
+    "America/Los_Angeles": "PT",
+    "America/Denver": "MT",
+    "America/Phoenix": "MST",
+    "America/Chicago": "CT",
+    "America/New_York": "ET",
+    "America/Detroit": "ET",
+    "America/Indiana/Indianapolis": "ET",
+    "America/Anchorage": "AKT",
+    "Pacific/Honolulu": "HT"
+}
+
+KICKOFF_SLOTS = [
+    ("10:00 AM PT / 1:00 PM ET (Early Sunday)", time(10, 0)),
+    ("1:05 PM PT / 4:05 PM ET (Late Sunday)", time(13, 5)),
+    ("1:25 PM PT / 4:25 PM ET (Late Sunday)", time(13, 25)),
+    ("5:15 PM PT / 8:15 PM ET (TNF / MNF)", time(17, 15)),
+    ("5:20 PM PT / 8:20 PM ET (SNF)", time(17, 20)),
+    ("1:30 PM PT / 4:30 PM ET (Sat / Holiday)", time(13, 30)),
+    ("6:30 AM PT / 9:30 AM ET (International)", time(6, 30))
+]
+
 S_UP = np.array([
     2.0, 4.5, 6.5, 8.5, 11.5, 13.5, 15.2, 16.5, 18.2, 19.3,
     20.8, 22.0, 23.3, 25.2, 26.5, 28.8, 30.2, 32.2, 33.6, 35.8,
@@ -177,31 +208,98 @@ def load_tr():
     return out
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def load_live_weather(home_t):
-    venue, is_dome, lat, lon = TEAM_COORDS.get(home_t, (home_t, False, 39.0, -94.5))
+def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, user_tz_str):
+    """Fetches hourly forecast at the home stadium's coordinates & local timezone, converted to user's timezone."""
+    venue, is_dome, lat, lon, stadium_tz_str = TEAM_COORDS.get(
+        home_t, (home_t, False, 39.0, -94.5, "America/Chicago")
+    )
+    user_tz = ZoneInfo(user_tz_str)
+    stadium_tz = ZoneInfo(stadium_tz_str)
+
+    # Parse user-entered kickoff date & time in user's timezone, then convert to stadium local time
+    y, m, d = map(int, game_date_iso.split("-"))
+    hh, mm = map(int, kickoff_hhmm.split(":"))
+    dt_user = datetime(y, m, d, hh, mm, tzinfo=user_tz)
+    dt_stadium = dt_user.astimezone(stadium_tz)
+
+    u_abbr = TZ_SHORT.get(user_tz_str, dt_user.tzname() or "Local")
+    s_abbr = TZ_SHORT.get(stadium_tz_str, dt_stadium.tzname() or "Venue")
+    kickoff_display = f"{dt_user.strftime('%a %b %d, %I:%M %p')} {u_abbr} ({dt_stadium.strftime('%I:%M %p')} {s_abbr})"
+
     if is_dome:
-        return venue, True, None, None, "Dome / Calm (0.0)", "Indoor stadium — zero wind or precipitation impact."
+        return (
+            venue,
+            kickoff_display,
+            "Dome / Calm (0.0)",
+            "Indoor climate-controlled stadium — zero wind or precipitation impact."
+        )
+
+    # Query Open-Meteo hourly forecast in the stadium's local timezone and average across the ~3-hour game window
     try:
-        u = f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,wind_speed_10m,precipitation&temperature_unit=fahrenheit&wind_speed_unit=mph"
-        r = requests.get(u, timeout=8).json().get("current", {})
-        temp = r.get("temperature_2m")
-        wind = r.get("wind_speed_10m", 0.0)
-        precip = r.get("precipitation", 0.0)
-        if wind >= 20.0 or (precip > 0.05 and temp is not None and temp <= 33.0):
+        date_str = dt_stadium.strftime("%Y-%m-%d")
+        u = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+            f"&hourly=temperature_2m,wind_speed_10m,wind_gusts_10m,precipitation_probability,precipitation"
+            f"&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone={stadium_tz_str}"
+            f"&start_date={date_str}&end_date={date_str}"
+        )
+        r = requests.get(u, timeout=8).json()
+        hourly = r.get("hourly", {})
+        times = hourly.get("time", [])
+
+        if not times:
+            return (
+                venue,
+                kickoff_display,
+                "Dome / Calm (0.0)",
+                "Forecast window outside 16-day range — check closer to kickoff."
+            )
+
+        # Match kickoff hour and next 2 hours of gameplay
+        start_hr = dt_stadium.hour
+        idxs = [i for i, t in enumerate(times) if int(t.split("T")[1].split(":")[0]) in (start_hr, min(23, start_hr + 1), min(23, start_hr + 2))]
+        if not idxs:
+            idxs = [min(start_hr, len(times) - 1)]
+
+        temps = [hourly["temperature_2m"][i] for i in idxs if hourly.get("temperature_2m")]
+        winds = [hourly["wind_speed_10m"][i] for i in idxs if hourly.get("wind_speed_10m")]
+        gusts = [hourly["wind_gusts_10m"][i] for i in idxs if hourly.get("wind_gusts_10m")]
+        precips = [hourly["precipitation"][i] for i in idxs if hourly.get("precipitation")]
+        pprobs = [hourly["precipitation_probability"][i] for i in idxs if hourly.get("precipitation_probability")]
+
+        avg_temp = float(np.mean(temps)) if temps else 60.0
+        avg_wind = float(np.mean(winds)) if winds else 0.0
+        max_gust = float(np.max(gusts)) if gusts else avg_wind
+        max_precip = float(np.max(precips)) if precips else 0.0
+        max_pprob = int(np.max(pprobs)) if pprobs else 0
+
+        # Effective wind incorporates sustained speed + gust factor
+        eff_wind = max(avg_wind, avg_wind + 0.35 * max(0.0, max_gust - avg_wind))
+        is_snow_or_heavy_rain = (max_precip >= 0.08 or max_pprob >= 65) and (avg_temp <= 34.0 or max_precip >= 0.20)
+
+        cond_summary = f"{avg_temp:.0f}°F · {avg_wind:.0f} mph wind (gusts {max_gust:.0f} mph) · {max_pprob}% precip"
+
+        if eff_wind >= 20.0 or (is_snow_or_heavy_rain and avg_temp <= 34.0):
             rec = "20+ mph / Snow (-4.5)"
-            why = f"Live: {temp:.0f}°F, {wind:.0f} mph wind — heavy wind/wintry impact."
-        elif wind >= 16.0:
+            why = f"Kickoff Forecast: {cond_summary} — severe wind/wintry drag."
+        elif eff_wind >= 16.0 or is_snow_or_heavy_rain:
             rec = "16–20 mph (-2.5)"
-            why = f"Live: {temp:.0f}°F, {wind:.0f} mph wind — strong passing drag."
-        elif wind >= 12.0:
+            why = f"Kickoff Forecast: {cond_summary} — strong passing/kicking drag."
+        elif eff_wind >= 12.0:
             rec = "12–15 mph (-1.0)"
-            why = f"Live: {temp:.0f}°F, {wind:.0f} mph wind — mild deep-ball drag."
+            why = f"Kickoff Forecast: {cond_summary} — mild deep-ball drag."
         else:
             rec = "Dome / Calm (0.0)"
-            why = f"Live: {temp:.0f}°F, {wind:.0f} mph wind — calm outdoor conditions."
-        return venue, False, temp, wind, rec, why
+            why = f"Kickoff Forecast: {cond_summary} — clean outdoor conditions."
+
+        return venue, kickoff_display, rec, why
     except Exception:
-        return venue, False, None, None, "Dome / Calm (0.0)", "Weather feed unavailable — verify pregame wind."
+        return (
+            venue,
+            kickoff_display,
+            "Dome / Calm (0.0)",
+            "Weather feed unavailable — verify pregame kickoff forecast."
+        )
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_espn_injuries():
@@ -340,13 +438,25 @@ if c_r.button("🔄 Reset", use_container_width=True):
 tab_sim, tab_log, tab_how = st.tabs(["🎯 Simulate", "📒 GameLog", "ℹ️ How It Works"])
 
 with tab_sim:
-    with st.spinner("Loading live stats, weather & injury wire..."):
+    with st.spinner("Loading live stats, forecast & injury wire..."):
         tr = load_tr()
         inj_data = load_espn_injuries()
 
     c1, c2 = st.columns(2)
     away_t = c1.selectbox("Away Team", TEAMS, index=15)
     home_t = c2.selectbox("Home Team", TEAMS, index=18)
+
+    # Game Date, Kickoff Time (in user's timezone), and User Timezone selector
+    d1, d2, d3 = st.columns([1.2, 1.5, 1.1])
+    user_tz_lbl = d3.selectbox("Your Timezone", list(USER_TIMEZONES.keys()), index=0)
+    user_tz_str = USER_TIMEZONES[user_tz_lbl]
+    now_user = datetime.now(ZoneInfo(user_tz_str))
+
+    game_date = d1.date_input("Game Date", value=now_user.date())
+    slot_labels = [s[0] for s in KICKOFF_SLOTS]
+    slot_choice = d2.selectbox("Kickoff Window", slot_labels, index=0)
+    default_ko = dict(KICKOFF_SLOTS)[slot_choice]
+    kickoff_time = st.time_input("Exact Kickoff (Your Time)", value=default_ko, step=timedelta(minutes=5))
 
     c3, c4 = st.columns(2)
     h_sprd = c3.number_input("Home Team Spread", value=-3.0, step=0.5, format="%.1f")
@@ -369,32 +479,34 @@ with tab_sim:
     if not ok:
         a_pwr, h_pwr = a_veg, h_veg
 
-    # Exact v10 Layout: 2x2 Dropdowns first, followed by 2x2 Live Recommendation Cards
-    w1, w2 = st.columns(2)
+    # Fetch kickoff-specific weather for home stadium converted to user's timezone
+    venue, ko_disp, w_rec_lbl, w_rec_why = load_kickoff_weather(
+        home_t,
+        game_date.strftime("%Y-%m-%d"),
+        kickoff_time.strftime("%H:%M"),
+        user_tz_str
+    )
+    s_rec_lbl, s_rec_why = get_script_rec(h_sprd, ou_tot, pace_d)
+
     w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12–15 mph (-1.0)", -2.5: "16–20 mph (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
     s_map = {0.20: "Normal Script (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout (-0.25)"}
 
-    wind = w1.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x])
-    corr = w2.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x])
-
-    i1, i2 = st.columns(2)
-    a_inj_lbl = i1.selectbox(f"{away_t} Injury", INJ_LABELS, key="a_inj_sel")
-    h_inj_lbl = i2.selectbox(f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
-
-    venue, is_dome, temp, w_mph, w_rec_lbl, w_rec_why = load_live_weather(home_t)
-    s_rec_lbl, s_rec_why = get_script_rec(h_sprd, ou_tot, pace_d)
-
-    rc1, rc2 = st.columns(2)
-    with rc1:
+    # Row 1: Weather / Wind (with its live card right below) & Game Script (with its live card right below)
+    w1, w2 = st.columns(2)
+    with w1:
+        wind = st.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x])
         st.markdown(
             f"<div class='live-card'>"
             f"<div class='live-card-hdr'>🌤️ {venue}</div>"
+            f"<small>🕒 {ko_disp}</small><br>"
             f"{w_rec_why}<br>"
             f"<span class='live-pick'>💡 Recommended: {w_rec_lbl}</span>"
             f"</div>",
             unsafe_allow_html=True
         )
-    with rc2:
+
+    with w2:
+        corr = st.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x])
         st.markdown(
             f"<div class='live-card'>"
             f"<div class='live-card-hdr'>📋 Game Script Breakdown</div>"
@@ -404,10 +516,14 @@ with tab_sim:
             unsafe_allow_html=True
         )
 
-    ic1, ic2 = st.columns(2)
-    with ic1:
+    # Row 2: Away Injury (with its live card right below) & Home Injury (with its live card right below)
+    i1, i2 = st.columns(2)
+    with i1:
+        a_inj_lbl = st.selectbox(f"{away_t} Injury", INJ_LABELS, key="a_inj_sel")
         render_team_injury_box(away_t, inj_data)
-    with ic2:
+
+    with i2:
+        h_inj_lbl = st.selectbox(f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
         render_team_injury_box(home_t, inj_data)
 
     a_net_inj = INJ_OWN[a_inj_lbl] + INJ_OPP[h_inj_lbl]
@@ -426,11 +542,9 @@ with tab_sim:
         z_away = corr * z1 + np.sqrt(max(0.0, 1.0 - corr**2)) * z2
         z_home = z1
 
-        # Fix #1 & #2: Right-skewed scoring + expanded NFL key-number table + drift calibration
         sa_reg = map_score_calibrated(am, a_sd_eff, z_away)
         sh_reg = map_score_calibrated(hm, h_sd_eff, z_home)
 
-        # Fix #3: Simulate Overtime scoring (+3 FG or +6 TD) on regulation ties and propagate into ATS & O/U
         sa = sa_reg.copy()
         sh = sh_reg.copy()
         ties = (sa_reg == sh_reg)
@@ -543,6 +657,7 @@ with tab_log:
 with tab_how:
     st.markdown("""
     ### How Degen Edge Sim Works
+    * **Kickoff-Specific Forecast:** Converts your selected date & kickoff time from your timezone to the home stadium's local timezone, checks indoor/dome status, and pulls the 3-hour game window forecast (temp, sustained wind, gusts, precipitation) to recommend the exact Wind dropdown tier.
     * **Home Spread Convention:** Negative (`-`) = Home team is favored. Positive (`+`) = Home team is the underdog.
     * **85/15 Market Blend (50/50 Form):** Anchors 85% to Vegas implied totals and 15% to a 50/50 blend of regressed Season (`75% Szn / 25% Venue`) and Last-3-Games TeamRankings efficiency.
     * **Right-Skewed NFL Score Calibration:** Shapes score draws with realistic right-skew and maps onto an expanded NFL key-number table (`16, 19, 21, 23, 27, 30, 34` included) with mean-drift correction.
@@ -550,3 +665,4 @@ with tab_how:
     * **Overtime Score Propagation:** Resolves regulation ties with simulated OT scores (`+3` FG / `+6` TD) that flow through Moneyline, ATS Cover %, and Over/Under %.
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
+
