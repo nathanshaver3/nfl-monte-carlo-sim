@@ -6,45 +6,52 @@ from datetime import datetime
 from io import StringIO
 
 # ==========================================
-# PAGE CONFIG & MOBILE STYLING
+# PAGE CONFIG & COMPACT MOBILE LAYOUT
 # ==========================================
 st.set_page_config(
-    page_title="Degen Edge Sim | NFL Monte Carlo",
+    page_title="Degen Edge Sim",
     page_icon="🏈",
-    layout="wide",
+    layout="centered",
     initial_sidebar_state="collapsed"
 )
 
 st.markdown("""
 <style>
     .block-container {
-        padding-top: 1.2rem;
-        padding-bottom: 2rem;
-        padding-left: 1rem;
-        padding-right: 1rem;
+        max-width: 480px;
+        padding-top: 0.9rem;
+        padding-bottom: 1.5rem;
+        padding-left: 0.75rem;
+        padding-right: 0.75rem;
     }
     .metric-card {
         background-color: #161b22;
         border: 1px solid #30363d;
         border-radius: 10px;
-        padding: 14px;
+        padding: 10px;
         text-align: center;
-        margin-bottom: 10px;
+        margin-bottom: 8px;
     }
     .metric-title {
-        font-size: 0.82rem;
+        font-size: 0.72rem;
         color: #8b949e;
         text-transform: uppercase;
         letter-spacing: 0.5px;
     }
     .metric-value {
-        font-size: 1.45rem;
+        font-size: 1.15rem;
         font-weight: 700;
         color: #f0f6fc;
     }
-    .tier-1 { color: #3fb950; font-weight: bold; }
-    .tier-2 { color: #d29922; font-weight: bold; }
-    .tier-3 { color: #8b949e; }
+    .inj-badge {
+        background-color: #1c2128;
+        border-left: 3px solid #f0883e;
+        border-radius: 6px;
+        padding: 6px 9px;
+        margin-bottom: 6px;
+        font-size: 0.82rem;
+        line-height: 1.35;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -95,28 +102,30 @@ ESPN_TEAM_MAP = {
     "Washington": "Washington Commanders",
 }
 
+ACTIVE_INJURY_STATUSES = {"out", "doubtful", "questionable"}
+
 # Compact In-Dropdown Usage Cues
 INJURY_OPTIONS = {
     "No injuries (0.0) — Full active roster": 0.0,
-    "QB1 Out — Priced In (-1.5) — Line already moved": -1.5,
-    "QB1 Out — Not Priced In (-4.5) — Late scratch / unadjusted": -4.5,
-    "Elite WR1 / RB1 Out (-1.5) — Top skill starter out": -1.5,
-    "Multiple Key Starters Out (-3.0) — 3+ starters / OL cluster": -3.0,
-    "Pass Rusher / CB1 Out (-1.0) — Key defensive starter out": -1.0,
+    "QB1 Out — Priced In (-1.5) — Line moved": -1.5,
+    "QB1 Out — Not Priced In (-4.5) — Late scratch": -4.5,
+    "Elite WR1 / RB1 Out (-1.5) — Top skill out": -1.5,
+    "Multiple Key Starters Out (-3.0) — 3+ starters": -3.0,
+    "Pass Rusher / CB1 Out (-1.0) — Defense starter": -1.0,
 }
 
 WEATHER_OPTIONS = {
-    "Dome / Calm (<10 mph) — Neutral conditions": 0.0,
-    "Breezy / Light Rain (10–15 mph) — Slight passing drag": -1.5,
-    "Windy / Rain / Snow (15–20 mph) — Run-heavy / FG impact": -3.0,
-    "Severe Wind / Blizzard (20+ mph) — Major scoring suppression": -5.0,
+    "Dome / Calm (<10 mph) — Neutral": 0.0,
+    "Breezy / Light Rain (10–15 mph) — Slight drag": -1.5,
+    "Windy / Rain / Snow (15–20 mph) — Run/FG impact": -3.0,
+    "Severe Wind / Blizzard (20+ mph) — Heavy drag": -5.0,
 }
 
 SCRIPT_OPTIONS = {
-    "Normal Game Play (+0.20) — Standard balanced flow": 0.20,
-    "Shootout (+0.35) — High pace, trailing team passes": 0.35,
-    "Run Heavy / Clock Control (-0.15) — Burn clock, fewer drives": -0.15,
-    "Blowout 10+ Spread (-0.25) — Garbage time / backups late": -0.25,
+    "Normal Game Play (+0.20) — Balanced flow": 0.20,
+    "Shootout (+0.35) — High pace / pass heavy": 0.35,
+    "Run Heavy / Clock Control (-0.15) — Fewer drives": -0.15,
+    "Blowout 10+ Spread (-0.25) — Garbage time": -0.25,
 }
 
 KEY_NUMBERS = np.array([
@@ -182,87 +191,81 @@ def fetch_nfl_injuries():
         team_name = team_entry.get("displayName", "")
         players = []
         for item in team_entry.get("injuries", []):
+            status = str(item.get("status", "")).strip()
+            # Filter strictly to Out, Doubtful, or Questionable (exclude IR / PUP / Active)
+            if status.lower() not in ACTIVE_INJURY_STATUSES:
+                continue
             athlete = item.get("athlete", {})
-            status = item.get("status", "Unknown")
             details = item.get("details", {})
             injury_type = details.get("type", "")
-            comment = item.get("shortComment", "")
 
             players.append({
                 "Player": athlete.get("displayName", "Unknown"),
                 "Pos": athlete.get("position", {}).get("abbreviation", "-"),
                 "Status": status,
                 "Injury": injury_type if injury_type else "-",
-                "Note": comment
             })
         injuries_by_team[team_name] = players
     return injuries_by_team
 
 
 def evaluate_injury_auto_suggest(team_injuries: list):
-    """Analyzes live injuries for a team and suggests the matching injury preset."""
+    """Analyzes Out/Doubtful/Questionable players and suggests the matching preset."""
     default_label = "No injuries (0.0) — Full active roster"
     if not team_injuries:
-        return default_label, "No reported injuries on active report."
-
-    active_flags = [
-        p for p in team_injuries
-        if str(p.get("Status", "")).lower() in ("out", "doubtful", "questionable", "injured reserve")
-    ]
-    if not active_flags:
-        return default_label, "No Out/Doubtful/Questionable designations."
+        return default_label, "No Out/Doubtful/Questionable players."
 
     out_or_doubtful = [
-        p for p in active_flags
-        if str(p.get("Status", "")).lower() in ("out", "doubtful")
+        p for p in team_injuries
+        if p["Status"].lower() in ("out", "doubtful")
     ]
     questionable = [
-        p for p in active_flags
-        if str(p.get("Status", "")).lower() == "questionable"
+        p for p in team_injuries
+        if p["Status"].lower() == "questionable"
     ]
 
-    qb_out = [p for p in out_or_doubtful if p.get("Pos") == "QB"]
-    qb_q = [p for p in questionable if p.get("Pos") == "QB"]
-    skill_out = [p for p in out_or_doubtful if p.get("Pos") in ("WR", "RB", "TE")]
-    def_out = [p for p in out_or_doubtful if p.get("Pos") in ("DE", "EDGE", "LB", "CB", "S", "DT")]
+    qb_out = [p for p in out_or_doubtful if p["Pos"] == "QB"]
+    qb_q = [p for p in questionable if p["Pos"] == "QB"]
+    skill_out = [p for p in out_or_doubtful if p["Pos"] in ("WR", "RB", "TE")]
+    def_out = [p for p in out_or_doubtful if p["Pos"] in ("DE", "EDGE", "LB", "CB", "S", "DT")]
 
     if qb_out:
         names = ", ".join(p["Player"] for p in qb_out)
         return (
-            "QB1 Out — Priced In (-1.5) — Line already moved",
-            f"QB Out/Doubtful ({names}) — use -1.5 if baked into line, or -4.5 if late/unpriced."
+            "QB1 Out — Priced In (-1.5) — Line moved",
+            f"QB {qb_out[0]['Status']} ({names})"
         )
     if qb_q:
         names = ", ".join(p["Player"] for p in qb_q)
         return (
-            "QB1 Out — Priced In (-1.5) — Line already moved",
-            f"QB Questionable ({names}) — monitor status; consider -1.5 if limited/out."
+            "QB1 Out — Priced In (-1.5) — Line moved",
+            f"QB Questionable ({names})"
         )
     if len(out_or_doubtful) >= 3:
         return (
-            "Multiple Key Starters Out (-3.0) — 3+ starters / OL cluster",
-            f"{len(out_or_doubtful)} players listed Out/Doubtful — review if 3+ starters are missing."
+            "Multiple Key Starters Out (-3.0) — 3+ starters",
+            f"{len(out_or_doubtful)} players Out/Doubtful"
         )
     if skill_out:
         names = ", ".join(f"{p['Player']} ({p['Pos']})" for p in skill_out[:2])
         return (
-            "Elite WR1 / RB1 Out (-1.5) — Top skill starter out",
-            f"Skill player(s) Out/Doubtful: {names}."
+            "Elite WR1 / RB1 Out (-1.5) — Top skill out",
+            f"Out/Doubtful: {names}"
         )
     if def_out:
         names = ", ".join(f"{p['Player']} ({p['Pos']})" for p in def_out[:2])
         return (
-            "Pass Rusher / CB1 Out (-1.0) — Key defensive starter out",
-            f"Defender(s) Out/Doubtful: {names}."
+            "Pass Rusher / CB1 Out (-1.0) — Defense starter",
+            f"Out/Doubtful: {names}"
         )
 
     return (
         default_label,
-        f"{len(questionable)} Questionable player(s) listed — verify pregame actives."
+        f"{len(questionable)} Questionable — verify actives"
     )
 
 
-def render_injury_window(away_team: str, home_team: str):
+def render_compact_injury_window(away_team: str, home_team: str):
     injuries_data = fetch_nfl_injuries()
     away_full = ESPN_TEAM_MAP.get(away_team, away_team)
     home_full = ESPN_TEAM_MAP.get(home_team, home_team)
@@ -273,29 +276,30 @@ def render_injury_window(away_team: str, home_team: str):
     away_preset, away_reason = evaluate_injury_auto_suggest(away_list)
     home_preset, home_reason = evaluate_injury_auto_suggest(home_list)
 
-    with st.expander(f"🏥 Live Injury Report & Auto-Suggest: {away_team} @ {home_team}", expanded=True):
+    total_flagged = len(away_list) + len(home_list)
+    header = f"🏥 Injury Report ({total_flagged} Out/Doubtful/Q)"
+
+    with st.expander(header, expanded=(total_flagged > 0)):
         if not injuries_data:
-            st.caption("Unable to reach live ESPN injury feed right now.")
+            st.caption("Live injury feed unavailable.")
             return away_preset, home_preset
 
-        c1, c2 = st.columns(2)
-        for col, label, team_name, team_injuries, preset, reason in [
-            (c1, "Away", away_team, away_list, away_preset, away_reason),
-            (c2, "Home", home_team, home_list, home_preset, home_reason),
+        for label, team_name, team_injuries, preset, reason in [
+            ("Away", away_team, away_list, away_preset, away_reason),
+            ("Home", home_team, home_list, home_preset, home_reason),
         ]:
-            with col:
-                st.markdown(f"**{label}: {team_name}**")
-                short_preset = preset.split(" — ")[0] if " — " in preset else preset
-                if not preset.startswith("No injuries"):
-                    st.info(f"💡 **Suggested:** `{short_preset}` — {reason}")
-                else:
-                    st.caption(f"✅ **Suggested:** `{short_preset}` — {reason}")
-
-                if not team_injuries:
-                    st.caption("No reported injuries.")
-                else:
-                    df = pd.DataFrame(team_injuries)[["Player", "Pos", "Status", "Injury"]]
-                    st.dataframe(df, use_container_width=True, hide_index=True)
+            short_preset = preset.split(" — ")[0]
+            if not team_injuries:
+                st.caption(f"**{label} ({team_name}):** None reported")
+            else:
+                items_str = " • ".join(
+                    f"**{p['Player']}** ({p['Pos']} – {p['Status']})"
+                    for p in team_injuries
+                )
+                st.markdown(
+                    f"<div class='inj-badge'><b>{label}: {team_name}</b> → <i>{short_preset}</i> ({reason})<br>{items_str}</div>",
+                    unsafe_allow_html=True
+                )
 
     return away_preset, home_preset
 
@@ -317,22 +321,18 @@ def run_simulation(
 ):
     home_spread = -away_spread
 
-    # Vegas Implied Totals
     vegas_away = (total_line / 2.0) - (away_spread / 2.0)
     vegas_home = (total_line / 2.0) - (home_spread / 2.0)
 
-    # Power Rating Projections
     pwr_away = (away_stats["off"] + home_stats["def"]) / 2.0
-    pwr_home = ((home_stats["off"] + away_stats["def"]) / 2.0) + 1.5  # HFA
+    pwr_home = ((home_stats["off"] + away_stats["def"]) / 2.0) + 1.5
 
-    # Situational Pace, Red Zone & Turnover Regression
     avg_pace = (away_stats["pace"] + home_stats["pace"]) / 2.0
     pace_factor = 27.5 / max(avg_pace, 22.0)
 
     away_rz_to = ((0.565 - away_stats["rz"]) * 3.5) + ((-away_stats["to"]) * 0.75)
     home_rz_to = ((0.565 - home_stats["rz"]) * 3.5) + ((-home_stats["to"]) * 0.75)
 
-    # Blended Mean Scores
     mean_away = (
         (vegas_weight * vegas_away)
         + ((1.0 - vegas_weight) * pwr_away * pace_factor)
@@ -351,7 +351,6 @@ def run_simulation(
     std_away = away_stats["stdev"] * (1.15 if away_backup_var else 1.0)
     std_home = home_stats["stdev"] * (1.15 if home_backup_var else 1.0)
 
-    # Correlated Normal Draws
     cov = np.array([
         [std_away ** 2, corr * std_away * std_home],
         [corr * std_away * std_home, std_home ** 2]
@@ -362,18 +361,15 @@ def run_simulation(
     away_scores = snap_to_key_number(np.clip(draws[:, 0], 0, 70))
     home_scores = snap_to_key_number(np.clip(draws[:, 1], 0, 70))
 
-    margins = home_scores - away_scores  # Positive = Home wins by X
+    margins = home_scores - away_scores
     totals = away_scores + home_scores
 
-    # Spread Cover Probabilities (Home Spread = -away_spread)
     home_cover = np.mean((margins + home_spread) > 0) * 100
     away_cover = np.mean((-margins + away_spread) > 0) * 100
 
-    # Total Probabilities
     over_prob = np.mean(totals > total_line) * 100
     under_prob = np.mean(totals < total_line) * 100
 
-    # Moneyline Win % (splitting ties)
     ties = np.mean(margins == 0) * 100
     home_ml = (np.mean(margins > 0) * 100) + (ties / 2.0)
     away_ml = (np.mean(margins < 0) * 100) + (ties / 2.0)
@@ -389,8 +385,6 @@ def run_simulation(
         "under_prob": float(under_prob),
         "away_ml": float(away_ml),
         "home_ml": float(home_ml),
-        "away_scores": away_scores,
-        "home_scores": home_scores,
     }
 
 
@@ -422,97 +416,68 @@ if "game_log" not in st.session_state:
     ])
 
 # ==========================================
-# APP HEADER & TABS
+# COMPACT MOBILE HEADER & TABS
 # ==========================================
-st.title("🏈 Degen Edge Sim")
-st.caption("10,000-Trial NFL Monte Carlo Simulator • Live TeamRankings & ESPN Injury Feed")
+st.markdown("### 🏈 Degen Edge Sim")
 
 team_stats = fetch_teamrankings_data()
 
-tab_sim, tab_log, tab_info = st.tabs(["🎲 Simulate", "📒 GameLog", "ℹ️ How It Works"])
+tab_sim, tab_log, tab_info = st.tabs(["🎲 Simulate", "📒 GameLog", "ℹ️ Info"])
 
 with tab_sim:
-    # Team Selectors
+    # Compact Team Selectors
     col_a, col_h = st.columns(2)
     with col_a:
-        away_team = st.selectbox("✈️ Away Team", TEAMS, index=TEAMS.index("Kansas City"))
+        away_team = st.selectbox("✈️ Away", TEAMS, index=TEAMS.index("Kansas City"))
         a_st = team_stats[away_team]
-        st.caption(f"Off: **{a_st['off']:.1f}** | Def: **{a_st['def']:.1f}** | StDev: **{a_st['stdev']:.1f}**")
+        st.caption(f"Off {a_st['off']:.1f} | Def {a_st['def']:.1f}")
     with col_h:
-        home_team = st.selectbox("🏠 Home Team", TEAMS, index=TEAMS.index("Buffalo"))
+        home_team = st.selectbox("🏠 Home", TEAMS, index=TEAMS.index("Buffalo"))
         h_st = team_stats[home_team]
-        st.caption(f"Off: **{h_st['off']:.1f}** | Def: **{h_st['def']:.1f}** | StDev: **{h_st['stdev']:.1f}**")
+        st.caption(f"Off {h_st['off']:.1f} | Def {h_st['def']:.1f}")
 
-    # Live Injury Window + Auto-Suggest
-    suggested_away_inj, suggested_home_inj = render_injury_window(away_team, home_team)
+    # Compact Injury Window (Out / Doubtful / Questionable only)
+    suggested_away_inj, suggested_home_inj = render_compact_injury_window(away_team, home_team)
 
-    # Centered Market Lines
-    st.markdown("---")
+    # Centered Side-by-Side Spread & Total Inputs
     m1, m2 = st.columns(2)
     with m1:
         away_spread = st.number_input(
-            f"{away_team} Spread (e.g. -3.5 or +3.5)",
+            f"{away_team} Spread",
             min_value=-30.0, max_value=30.0, value=2.5, step=0.5
         )
     with m2:
         total_line = st.number_input(
-            "Over / Under Total",
+            "O/U Total",
             min_value=25.0, max_value=75.0, value=48.5, step=0.5
         )
 
-    # Situational & Injury Controls with Compact In-Dropdown Usage Cues
-    with st.expander("⚙️ Matchup, Weather & Injury Adjustments", expanded=True):
-        c_w, c_s = st.columns(2)
-        with c_w:
-            weather_label = st.selectbox(
-                "Weather / Wind",
-                list(WEATHER_OPTIONS.keys()),
-                help="Adjusts expected scoring based on wind speed and precipitation."
-            )
-        with c_s:
-            script_label = st.selectbox(
-                "Game Script Correlation",
-                list(SCRIPT_OPTIONS.keys()),
-                help="Controls how closely Away and Home scores move together across 10,000 trials."
-            )
+    # Situational & Injury Controls
+    with st.expander("⚙️ Weather, Script & Injuries", expanded=False):
+        weather_label = st.selectbox("Weather / Wind", list(WEATHER_OPTIONS.keys()))
+        script_label = st.selectbox("Game Script", list(SCRIPT_OPTIONS.keys()))
 
         inj_keys = list(INJURY_OPTIONS.keys())
-        i1, i2 = st.columns(2)
-        with i1:
-            away_inj_label = st.selectbox(
-                f"{away_team} Injury Adj",
-                inj_keys,
-                index=inj_keys.index(suggested_away_inj) if suggested_away_inj in inj_keys else 0,
-                key=f"inj_away_{away_team}",
-                help="Auto-suggested from ESPN live report; override anytime if a scratch isn't priced into the spread."
-            )
-            away_backup_var = st.checkbox(
-                f"{away_team} Backup QB Volatility (+15% StDev)",
-                value=False,
-                help="Widens score variance by 15% when an unproven backup QB starts."
-            )
-        with i2:
-            home_inj_label = st.selectbox(
-                f"{home_team} Injury Adj",
-                inj_keys,
-                index=inj_keys.index(suggested_home_inj) if suggested_home_inj in inj_keys else 0,
-                key=f"inj_home_{home_team}",
-                help="Auto-suggested from ESPN live report; override anytime if a scratch isn't priced into the spread."
-            )
-            home_backup_var = st.checkbox(
-                f"{home_team} Backup QB Volatility (+15% StDev)",
-                value=False,
-                help="Widens score variance by 15% when an unproven backup QB starts."
-            )
-
-        vegas_weight = st.slider(
-            "Market vs. Power Rating Weight (% Vegas)",
-            0.50, 1.00, 0.85, 0.05,
-            help="Default 0.85 blends 85% Vegas implied score with 15% TeamRankings power rating."
+        away_inj_label = st.selectbox(
+            f"{away_team} Injury Adj",
+            inj_keys,
+            index=inj_keys.index(suggested_away_inj) if suggested_away_inj in inj_keys else 0,
+            key=f"inj_away_{away_team}"
         )
+        away_backup_var = st.checkbox(f"{away_team} Backup QB (+15% StDev)", value=False)
+
+        home_inj_label = st.selectbox(
+            f"{home_team} Injury Adj",
+            inj_keys,
+            index=inj_keys.index(suggested_home_inj) if suggested_home_inj in inj_keys else 0,
+            key=f"inj_home_{home_team}"
+        )
+        home_backup_var = st.checkbox(f"{home_team} Backup QB (+15% StDev)", value=False)
+
+        vegas_weight = st.slider("Market Weight (% Vegas)", 0.50, 1.00, 0.85, 0.05)
 
     # Run Simulation Button
-    if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True):
+    if st.button("🚀 Run 10,000 Sims", type="primary", use_container_width=True):
         res = run_simulation(
             away_stats=a_st,
             home_stats=h_st,
@@ -538,16 +503,17 @@ with tab_sim:
         meta = st.session_state.last_meta
         home_spread = -meta["away_spread"]
 
-        st.markdown("### 📊 Simulation Results")
-        r1, r2, r3 = st.columns(3)
+        # Projected Score Card
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-title">Projected Score (Total: {res['proj_total']:.1f})</div>
+            <div class="metric-value">{meta['away']} {res['proj_away']:.1f} — {meta['home']} {res['proj_home']:.1f}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+        # Spread & Total Side-by-Side
+        r1, r2 = st.columns(2)
         with r1:
-            st.markdown(f"""
-            <div class="metric-card">
-                <div class="metric-title">Projected Score</div>
-                <div class="metric-value">{meta['away']} {res['proj_away']:.1f} — {meta['home']} {res['proj_home']:.1f}</div>
-            </div>
-            """, unsafe_allow_html=True)
-        with r2:
             st.markdown(f"""
             <div class="metric-card">
                 <div class="metric-title">Spread Cover %</div>
@@ -555,7 +521,7 @@ with tab_sim:
                 {meta['home']} ({home_spread:+.1f}): {res['home_cover']:.1f}%</div>
             </div>
             """, unsafe_allow_html=True)
-        with r3:
+        with r2:
             st.markdown(f"""
             <div class="metric-card">
                 <div class="metric-title">Total ({meta['total_line']})</div>
@@ -564,11 +530,10 @@ with tab_sim:
             """, unsafe_allow_html=True)
 
         # Moneyline & Fair Odds
-        ml1, ml2 = st.columns(2)
-        with ml1:
-            st.info(f"**{meta['away']} ML:** {res['away_ml']:.1f}% (Fair Odds: **{prob_to_american_odds(res['away_ml'])}**)")
-        with ml2:
-            st.info(f"**{meta['home']} ML:** {res['home_ml']:.1f}% (Fair Odds: **{prob_to_american_odds(res['home_ml'])}**)")
+        st.caption(
+            f"**ML Win %:** {meta['away']} **{res['away_ml']:.1f}%** ({prob_to_american_odds(res['away_ml'])})  •  "
+            f"{meta['home']} **{res['home_ml']:.1f}%** ({prob_to_american_odds(res['home_ml'])})"
+        )
 
         # Best Edge & Why This Pick Summary
         candidates = [
@@ -582,20 +547,20 @@ with tab_sim:
         edge_vs_be = best_prob - 52.4
 
         why_lines = [
-            f"- **Top Model Play:** **{best_pick}** at **{best_prob:.1f}%** ({tier})",
-            f"- **Edge vs. -110 Break-Even (52.4%):** **{edge_vs_be:+.1f}%**",
-            f"- **Projected Total vs. Market:** **{res['proj_total']:.1f}** vs. **{meta['total_line']}** ({res['proj_total'] - meta['total_line']:+.1f} pts)",
+            f"- **Top Play:** **{best_pick}** at **{best_prob:.1f}%** ({tier})",
+            f"- **Edge vs. -110 (52.4%):** **{edge_vs_be:+.1f}%**",
+            f"- **Total Diff:** **{res['proj_total'] - meta['total_line']:+.1f} pts** vs. {meta['total_line']}",
         ]
         st.markdown("#### 🧠 Why This Pick?")
         st.markdown("\n".join(why_lines))
 
-        # Probability Bar Chart vs Break-Even & Tier 1 Thresholds
+        # Probability Bar Chart
         chart_df = pd.DataFrame({
             "Market": [c[0] for c in candidates],
             "Win %": [c[1] for c in candidates],
         }).set_index("Market")
-        st.bar_chart(chart_df)
-        st.caption("Reference thresholds: **52.4%** = -110 Break-Even | **53.5%** = Tier 2 | **56.0%+** = Tier 1")
+        st.bar_chart(chart_df, height=210)
+        st.caption("52.4% = Break-Even | 53.5% = Tier 2 | 56.0%+ = Tier 1")
 
         # Log Game Button
         if st.button("➕ Log Pick to GameLog", use_container_width=True):
@@ -612,10 +577,10 @@ with tab_sim:
                 "Result": "PENDING"
             }])
             st.session_state.game_log = pd.concat([st.session_state.game_log, new_row], ignore_index=True)
-            st.success(f"Logged **{best_pick}** ({tier}) to GameLog!")
+            st.success(f"Logged **{best_pick}** ({tier})!")
 
 with tab_log:
-    st.subheader("📒 Simulation GameLog")
+    st.subheader("📒 GameLog")
     edited_df = st.data_editor(
         st.session_state.game_log,
         num_rows="dynamic",
@@ -626,7 +591,7 @@ with tab_log:
 
     csv_data = edited_df.to_csv(index=False).encode("utf-8")
     st.download_button(
-        label="⬇️ Download GameLog CSV",
+        label="⬇️ Download CSV",
         data=csv_data,
         file_name=f"degen_edge_gamelog_{datetime.now().strftime('%Y%m%d')}.csv",
         mime="text/csv",
@@ -634,13 +599,10 @@ with tab_log:
     )
 
 with tab_info:
-    st.subheader("ℹ️ How Degen Edge Sim Works")
+    st.subheader("ℹ️ How It Works")
     st.markdown("""
-    - **85/15 Market & Power Blend:** Combines Vegas implied team totals with TeamRankings offensive/defensive efficiency, pace (seconds per play), red-zone TD regression, and turnover margin regression.
-    - **Live Injury Window & Auto-Suggest:** Pulls live ESPN NFL injury designations for the selected Away and Home teams and automatically pre-selects the matching injury point adjustment (`0.0` to `-4.5`).
-    - **10,000 Correlated Trials:** Simulates correlated score distributions (`Normal`, `Shootout`, `Run Heavy`, or `Blowout`) and snaps scores within 1.15 points of NFL key numbers (`3, 7, 10, 14, 17, 20, 24, 27...`).
-    - **Confidence Tiers:**
-        - **Tier 1 (56.0%+):** Highest conviction edge (+3.6% over -110 break-even).
-        - **Tier 2 (53.5%–55.9%):** Solid value edge.
-        - **Tier 3 (<53.5%):** Pass / lean only.
+    - **85/15 Blend:** Combines Vegas implied scores with TeamRankings efficiency, pace, red-zone TD %, and turnover margin.
+    - **Live Injury Filter:** Shows only **Out**, **Doubtful**, and **Questionable** players and auto-selects the matching injury preset.
+    - **10,000 Sims:** Correlated draws snapped to NFL key numbers (`3, 7, 10, 14, 17, 20, 24, 27...`).
+    - **Tiers:** **Tier 1 (56%+)**, **Tier 2 (53.5–55.9%)**, **Tier 3 (<53.5%)**.
     """)
