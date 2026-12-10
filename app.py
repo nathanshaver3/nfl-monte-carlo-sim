@@ -104,14 +104,32 @@ S_VAL = np.array([0, 3, 6, 7, 10, 13, 14, 17, 20, 24, 28, 31, 35, 38, 42, 45, 49
 def map_score(x):
     return S_VAL[np.clip(np.searchsorted(S_UP, x, side="left"), 0, len(S_VAL) - 1)]
 
+def map_score_calibrated(target_mean, std_dev, z_draws):
+    """Calibrates pre-quantization shift so discrete map_score() matches target_mean without drift."""
+    raw_unshifted = np.maximum(0.0, target_mean + z_draws * std_dev)
+    drift = float(np.mean(map_score(raw_unshifted))) - target_mean
+    calibrated = np.maximum(0.0, (target_mean - drift) + z_draws * std_dev)
+    return map_score(calibrated)
+
+def prob_to_american(p):
+    """Converts win probability (0-100) to fair American odds string."""
+    p_clip = min(99.0, max(1.0, float(p))) / 100.0
+    if p_clip >= 0.5:
+        odds = -round((p_clip / (1.0 - p_clip)) * 100)
+        return f"{odds}"
+    odds = round(((1.0 - p_clip) / p_clip) * 100)
+    return f"+{odds}"
+
+# Fix #2: Separate Priced-In vs Late-Scratch defensive presets so official report injuries don't double-count
 INJURY_OPTIONS = [
     ("Healthy (0.0)", 0.0, 0.0, 1.00),
     ("QB1 Out — Priced In (0.0 | +15% SD)", 0.0, 0.0, 1.15),
     ("QB1 Out — Late Scratch (-4.5 | +15% SD)", -4.5, 0.0, 1.15),
     ("WR1 / RB1 Out (-1.5 Off)", -1.5, 0.0, 1.00),
     ("Multiple Starters Out (-3.0 Off)", -3.0, 0.0, 1.05),
-    ("CB1 / Edge / LB Out (+1.5 Opp)", 0.0, 1.5, 1.00),
-    ("Multiple Defenders Out (+2.0 Opp)", 0.0, 2.0, 1.00)
+    ("Def Starters Out — Priced In (+0.5 Opp)", 0.0, 0.5, 1.03),
+    ("CB1 / Edge / LB Out — Late (+1.5 Opp)", 0.0, 1.5, 1.00),
+    ("Multiple Defenders Out — Late (+2.0 Opp)", 0.0, 2.0, 1.00)
 ]
 
 INJ_LABELS = [x[0] for x in INJURY_OPTIONS]
@@ -214,13 +232,13 @@ def suggest_preset(inj_list):
     if qb_out:
         return "QB1 Out — Priced In (0.0 | +15% SD)", f"QB {qb_out[0]['name']} Out (Late Scratch if unpriced)."
     if len(def_out) >= 2 and len(off_out) == 0:
-        return "Multiple Defenders Out (+2.0 Opp)", f"{len(def_out)} defenders Out (+2.0 opp pts)."
+        return "Def Starters Out — Priced In (+0.5 Opp)", f"{len(def_out)} defenders Out (+0.5 opp; +2.0 if late scratch)."
     if len(off_out) >= 2:
-        return "Multiple Starters Out (-3.0 Off)", f"{len(off_out)} offensive starters Out."
+        return "Multiple Starters Out (-3.0 Off)", f"{len(off_out)} offensive starters Out (Healthy if already priced)."
     if off_out:
-        return "WR1 / RB1 Out (-1.5 Off)", f"{off_out[0]['pos']} {off_out[0]['name']} Out."
+        return "WR1 / RB1 Out (-1.5 Off)", f"{off_out[0]['pos']} {off_out[0]['name']} Out (Healthy if already priced)."
     if def_out:
-        return "CB1 / Edge / LB Out (+1.5 Opp)", f"{def_out[0]['pos']} {def_out[0]['name']} Out (+1.5 opp pts)."
+        return "Def Starters Out — Priced In (+0.5 Opp)", f"{def_out[0]['pos']} {def_out[0]['name']} Out (+0.5 opp; +1.5 if late)."
     if q_players:
         return "Healthy (0.0)", f"{len(q_players)} Questionable — monitor pregame."
     return "Healthy (0.0)", "No key starters ruled out."
@@ -260,11 +278,12 @@ def get_metrics(tr, away, home, ou_tot):
         o, d = tr["off"], tr["def"]
         if away in o.index and home in o.index:
             ok = True
-            away_off_blend = 0.50 * (0.60 * o.loc[away, "S"] + 0.40 * o.loc[away, "A"]) + 0.50 * o.loc[away, "L3"]
-            home_def_blend = 0.50 * (0.60 * d.loc[home, "S"] + 0.40 * d.loc[home, "H"]) + 0.50 * d.loc[home, "L3"]
+            # Fix #4: Regress small-sample Home/Away splits (75% Season / 25% Venue Split) before 50/50 L3 blend
+            away_off_blend = 0.50 * (0.75 * o.loc[away, "S"] + 0.25 * o.loc[away, "A"]) + 0.50 * o.loc[away, "L3"]
+            home_def_blend = 0.50 * (0.75 * d.loc[home, "S"] + 0.25 * d.loc[home, "H"]) + 0.50 * d.loc[home, "L3"]
 
-            home_off_blend = 0.50 * (0.60 * o.loc[home, "S"] + 0.40 * o.loc[home, "H"]) + 0.50 * o.loc[home, "L3"]
-            away_def_blend = 0.50 * (0.60 * d.loc[away, "S"] + 0.40 * d.loc[away, "A"]) + 0.50 * d.loc[away, "L3"]
+            home_off_blend = 0.50 * (0.75 * o.loc[home, "S"] + 0.25 * o.loc[home, "H"]) + 0.50 * o.loc[home, "L3"]
+            away_def_blend = 0.50 * (0.75 * d.loc[away, "S"] + 0.25 * d.loc[away, "A"]) + 0.50 * d.loc[away, "L3"]
 
             ap = (away_off_blend + home_def_blend) / 2.0
             hp = (home_off_blend + away_def_blend) / 2.0
@@ -336,7 +355,7 @@ with tab_sim:
     if not ok:
         a_pwr, h_pwr = a_veg, h_veg
 
-    # v10 Layout: Dropdowns first, followed by the full-width Live Recommendation Cards block
+    # Exact v10 Layout: 2x2 Dropdowns first, followed by 2x2 Live Recommendation Cards
     w1, w2 = st.columns(2)
     w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12–15 mph (-1.0)", -2.5: "16–20 mph (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
     s_map = {0.20: "Normal Script (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout (-0.25)"}
@@ -348,7 +367,6 @@ with tab_sim:
     a_inj_lbl = i1.selectbox(f"{away_t} Injury", INJ_LABELS, key="a_inj_sel")
     h_inj_lbl = i2.selectbox(f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
 
-    # Live Recommendation Cards (v10 style: Weather & Game Script cards + Per-Team Injury cards)
     venue, is_dome, temp, w_mph, w_rec_lbl, w_rec_why = load_live_weather(home_t)
     s_rec_lbl, s_rec_why = get_script_rec(h_sprd, ou_tot, pace_d)
 
@@ -378,7 +396,6 @@ with tab_sim:
     with ic2:
         render_team_injury_box(home_t, inj_data)
 
-    # Engine math: route offensive deductions to own team, defensive boosts to opponent
     a_net_inj = INJ_OWN[a_inj_lbl] + INJ_OPP[h_inj_lbl]
     h_net_inj = INJ_OWN[h_inj_lbl] + INJ_OPP[a_inj_lbl]
     a_sd_eff = a_sd * INJ_SDM[a_inj_lbl]
@@ -391,8 +408,19 @@ with tab_sim:
         hm = max(3.0, vw * h_veg + (1 - vw) * h_pwr - pace_d * 0.225 + wind / 2.0 + reg_h + h_net_inj)
 
         z1, z2 = rng.standard_normal(10000), rng.standard_normal(10000)
-        sa = map_score(np.maximum(0.0, am + (corr * z1 + np.sqrt(max(0.0, 1 - corr**2)) * z2) * a_sd_eff))
-        sh = map_score(np.maximum(0.0, hm + z1 * h_sd_eff))
+        z_away = corr * z1 + np.sqrt(max(0.0, 1.0 - corr**2)) * z2
+        z_home = z1
+
+        # Fix #1: Calibrated map_score() eliminates upward quantization drift
+        sa = map_score_calibrated(am, a_sd_eff, z_away)
+        sh = map_score_calibrated(hm, h_sd_eff, z_home)
+
+        # Fix #3: Resolve regulation ties via overtime drive simulation for true Moneyline Win %
+        ties = (sa == sh)
+        ot_home_advantage = 0.5 + np.clip((hm - am) * 0.015, -0.15, 0.15)
+        ot_home_wins = rng.random(10000) < ot_home_advantage
+        away_win_pct = float(np.mean((sa > sh) | (ties & (~ot_home_wins))) * 100.0)
+        home_win_pct = 100.0 - away_win_pct
 
         mg = sh - sa
         tot = sa + sh
@@ -430,7 +458,8 @@ with tab_sim:
         st.session_state.res = {
             "at": away_t, "ht": home_t, "as": a_sprd, "hs": h_sprd, "ou": ou_tot,
             "pa": pa, "ph": ph, "ps": sim_h_sprd, "pt": pa + ph,
-            "aw": np.mean(sa > sh) * 100, "hw": np.mean(sh > sa) * 100,
+            "aw": away_win_pct, "hw": home_win_pct,
+            "aml": prob_to_american(away_win_pct), "hml": prob_to_american(home_win_pct),
             "ac": a_cov, "hc": h_cov, "ov": ov_p, "un": un_p,
             "bb": bb, "bp": bp, "tr": tr_lbl, "why": why
         }
@@ -443,7 +472,7 @@ with tab_sim:
         m2.metric("Model Home Line", f"{r['ps']:+.1f}", delta=f"{r['ps'] - r['hs']:+.1f} vs Vegas", delta_color="off")
         m3.metric("Model Total", f"{r['pt']:.1f}", delta=f"{r['pt'] - r['ou']:+.1f} vs Vegas", delta_color="off")
 
-        st.write(f"**Win %:** {r['at']} **{r['aw']:.1f}%** | {r['ht']} **{r['hw']:.1f}%**")
+        st.write(f"**Win % (Fair ML):** {r['at']} **{r['aw']:.1f}%** (`{r['aml']}`) | {r['ht']} **{r['hw']:.1f}%** (`{r['hml']}`)")
         b1, b2 = st.columns(2)
         b1.info(f"**ATS Cover %**\n\n• {r['at']} ({r['as']:+.1f}): **{r['ac']:.1f}%**\n\n• {r['ht']} ({r['hs']:+.1f}): **{r['hc']:.1f}%**")
         b2.info(f"**Total %**\n\n• Over {r['ou']}: **{r['ov']:.1f}%**\n\n• Under {r['ou']}: **{r['un']:.1f}%**")
@@ -493,8 +522,9 @@ with tab_how:
     st.markdown("""
     ### How Degen Edge Sim Works
     * **Home Spread Convention:** Negative (`-`) = Home team is favored. Positive (`+`) = Home team is the underdog.
-    * **85/15 Market Blend (50/50 Form):** Anchors 85% to Vegas implied totals and 15% to a 50/50 blend of Season (Home/Away) and Last-3-Games TeamRankings efficiency.
-    * **Smart Injury Routing:** `QB1 Out — Priced In` keeps `0.0` mean adjustment with `+15% SD` variance; defensive injuries (`CB1 / Edge / LB`) add `+1.5` to `+2.0` pts to the opponent's score.
-    * **Dynamic Variance:** Team SD scales dynamically with both recent team volatility (`|L3 - Season|`) and the Vegas Over/Under total.
+    * **85/15 Market Blend (50/50 Form):** Anchors 85% to Vegas implied totals and 15% to a 50/50 blend of regressed Season (`75% Szn / 25% Venue`) and Last-3-Games TeamRankings efficiency.
+    * **Calibrated Football Score Mapping:** Corrects `map_score()` quantization drift so simulated team means match intended projections without inflating totals.
+    * **Smart Injury Routing:** Distinguishes already-priced-in injuries (`QB1 Out — Priced In`, `Def Starters Out — Priced In`) from unpriced late scratches, routing defensive adjustments to the opponent.
+    * **Overtime-Resolved Moneyline:** Resolves regulation ties via simulated OT possession probabilities and displays fair American moneyline odds.
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
