@@ -15,159 +15,209 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+        /* Keep Streamlit's top bar clean without clipping our custom banner */
+        header[data-testid="stHeader"] {
+            background: transparent;
+            height: 2.2rem;
+        }
         .block-container {
             max-width: 480px;
-            padding-top: 0.9rem;
-            padding-bottom: 2.2rem;
+            padding-top: 2.35rem;
+            padding-bottom: 2rem;
             padding-left: 0.85rem;
             padding-right: 0.85rem;
         }
-        .app-header {
-            background: linear-gradient(135deg, #0d1117 0%, #161b22 60%, #1c2536 100%);
-            border: 1px solid #30363d;
+        /* Modern Glassmorphic Gradient Hero Banner (never cut off) */
+        .app-banner {
+            background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #0f291e 100%);
+            border: 1px solid #334155;
             border-radius: 14px;
-            padding: 14px 12px;
-            text-align: center;
+            padding: 13px 14px;
             margin-bottom: 0.75rem;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
         }
-        .app-title {
-            font-size: 1.5rem;
+        .banner-left {
+            text-align: left;
+        }
+        .banner-title {
+            font-size: 1.32rem;
             font-weight: 800;
             letter-spacing: -0.4px;
-            color: #ffffff;
+            color: #f8fafc;
             margin: 0;
+            line-height: 1.15;
         }
-        .app-sub {
-            font-size: 0.76rem;
-            color: #8b949e;
+        .banner-sub {
+            font-size: 0.72rem;
+            color: #94a3b8;
             margin-top: 3px;
         }
-        .step-header {
-            font-size: 0.74rem;
+        .banner-pill {
+            background: rgba(56, 189, 248, 0.14);
+            border: 1px solid rgba(56, 189, 248, 0.38);
+            color: #7dd3fc;
+            font-size: 0.68rem;
             font-weight: 700;
+            padding: 4px 8px;
+            border-radius: 999px;
+            white-space: nowrap;
+        }
+        /* Compact Section Headers */
+        .sec-hdr {
+            font-size: 0.71rem;
+            font-weight: 800;
             text-transform: uppercase;
             letter-spacing: 0.85px;
-            color: #58a6ff;
-            margin-top: 0.95rem;
-            margin-bottom: 0.4rem;
+            color: #38bdf8;
+            margin-top: 0.65rem;
+            margin-bottom: 0.3rem;
         }
+        /* Team Stat Micro-Bar */
         .stat-pill {
-            background-color: #161b22;
-            border: 1px solid #30363d;
-            border-radius: 8px;
-            padding: 5px 8px;
-            font-size: 0.74rem;
-            color: #c9d1d9;
+            background-color: #0f172a;
+            border: 1px solid #1e293b;
+            border-radius: 7px;
+            padding: 4px 6px;
+            font-size: 0.71rem;
+            color: #cbd5e1;
             text-align: center;
+            margin-top: -8px;
+            margin-bottom: 6px;
+        }
+        /* Spread Hint Pill */
+        .line-hint {
+            font-size: 0.70rem;
+            color: #94a3b8;
+            margin-top: -8px;
+            margin-bottom: 6px;
+        }
+        .fav-tag {
+            color: #4ade80;
+            font-weight: 700;
+        }
+        .dog-tag {
+            color: #fbbf24;
+            font-weight: 700;
+        }
+        /* Compact Inline Injury Recommendation Card */
+        .inj-card {
+            background-color: #0f172a;
+            border: 1px solid #334155;
+            border-left: 3px solid #f59e0b;
+            border-radius: 8px;
+            padding: 6px 9px;
             margin-top: -6px;
             margin-bottom: 8px;
-        }
-        .inj-card {
-            background-color: #161b22;
-            border: 1px solid #30363d;
-            border-left: 3px solid #f0883e;
-            border-radius: 8px;
-            padding: 8px 10px;
-            margin-top: -4px;
-            margin-bottom: 10px;
-            font-size: 0.78rem;
-            line-height: 1.45;
-            color: #e6edf3;
+            font-size: 0.74rem;
+            line-height: 1.38;
+            color: #e2e8f0;
         }
         .inj-card-clean {
-            background-color: #161b22;
-            border: 1px solid #30363d;
-            border-left: 3px solid #3fb950;
+            background-color: #0f172a;
+            border: 1px solid #1e293b;
+            border-left: 3px solid #22c55e;
             border-radius: 8px;
-            padding: 6px 10px;
-            margin-top: -4px;
-            margin-bottom: 10px;
-            font-size: 0.76rem;
-            color: #8b949e;
+            padding: 5px 9px;
+            margin-top: -6px;
+            margin-bottom: 8px;
+            font-size: 0.72rem;
+            color: #94a3b8;
+        }
+        .inj-rec-bar {
+            color: #fbbf24;
+            font-size: 0.71rem;
+            font-weight: 700;
+            margin-bottom: 3px;
         }
         .status-out {
-            color: #ff7b72;
-            font-weight: 700;
+            color: #f87171;
+            font-weight: 800;
         }
         .status-q {
-            color: #d29922;
+            color: #fbbf24;
             font-weight: 700;
         }
+        /* Projected Score Hero */
         .hero-score {
-            background: linear-gradient(135deg, #161b22 0%, #1b2432 100%);
-            border: 1px solid #30363d;
+            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+            border: 1px solid #334155;
             border-radius: 12px;
-            padding: 14px 12px;
+            padding: 12px 10px;
             text-align: center;
-            margin-bottom: 10px;
+            margin-bottom: 8px;
         }
         .hero-label {
-            font-size: 0.70rem;
-            color: #8b949e;
+            font-size: 0.68rem;
+            color: #94a3b8;
             text-transform: uppercase;
             letter-spacing: 0.7px;
         }
         .hero-value {
-            font-size: 1.32rem;
+            font-size: 1.28rem;
             font-weight: 800;
             color: #ffffff;
-            margin-top: 3px;
+            margin-top: 2px;
         }
         .hero-sub {
-            font-size: 0.77rem;
-            color: #58a6ff;
-            margin-top: 3px;
+            font-size: 0.75rem;
+            color: #38bdf8;
+            margin-top: 2px;
             font-weight: 600;
         }
+        /* Side-by-side Spread & Total Boxes */
         .metric-box {
-            background-color: #161b22;
-            border: 1px solid #30363d;
+            background-color: #0f172a;
+            border: 1px solid #1e293b;
             border-radius: 10px;
-            padding: 10px 8px;
+            padding: 8px 6px;
             text-align: center;
             margin-bottom: 8px;
         }
         .metric-box-title {
-            font-size: 0.69rem;
-            color: #8b949e;
+            font-size: 0.67rem;
+            color: #94a3b8;
             text-transform: uppercase;
             letter-spacing: 0.5px;
-            margin-bottom: 4px;
+            margin-bottom: 3px;
         }
         .metric-box-row {
-            font-size: 0.90rem;
+            font-size: 0.86rem;
             font-weight: 700;
-            color: #f0f6fc;
-            line-height: 1.45;
+            color: #f8fafc;
+            line-height: 1.4;
         }
+        /* High-Contrast Tier 1 - Tier 3 Pop Cards */
         .tier1-card {
-            background: linear-gradient(135deg, #0f291a 0%, #153823 100%);
-            border: 1.5px solid #3fb950;
-            box-shadow: 0 0 14px rgba(63, 185, 80, 0.22);
+            background: linear-gradient(135deg, #052e16 0%, #14532d 100%);
+            border: 1.5px solid #22c55e;
+            box-shadow: 0 0 15px rgba(34, 197, 94, 0.25);
             border-radius: 12px;
-            padding: 12px 13px;
-            margin-bottom: 10px;
+            padding: 11px 12px;
+            margin-bottom: 9px;
         }
         .tier2-card {
-            background: linear-gradient(135deg, #272011 0%, #332914 100%);
-            border: 1.5px solid #d29922;
-            box-shadow: 0 0 12px rgba(210, 153, 34, 0.18);
+            background: linear-gradient(135deg, #271a03 0%, #422006 100%);
+            border: 1.5px solid #f59e0b;
+            box-shadow: 0 0 12px rgba(245, 158, 11, 0.20);
             border-radius: 12px;
-            padding: 12px 13px;
-            margin-bottom: 10px;
+            padding: 11px 12px;
+            margin-bottom: 9px;
         }
         .tier3-card {
-            background-color: #161b22;
-            border: 1px solid #30363d;
+            background-color: #0f172a;
+            border: 1px solid #1e293b;
             border-radius: 12px;
-            padding: 11px 13px;
-            margin-bottom: 10px;
+            padding: 10px 12px;
+            margin-bottom: 9px;
         }
         .tier-badge-1 {
             display: inline-block;
-            background-color: #238636;
+            background-color: #16a34a;
             color: #ffffff;
-            font-size: 0.68rem;
+            font-size: 0.66rem;
             font-weight: 800;
             padding: 2px 8px;
             border-radius: 999px;
@@ -176,9 +226,9 @@ st.markdown(
         }
         .tier-badge-2 {
             display: inline-block;
-            background-color: #9e6a03;
+            background-color: #d97706;
             color: #ffffff;
-            font-size: 0.68rem;
+            font-size: 0.66rem;
             font-weight: 800;
             padding: 2px 8px;
             border-radius: 999px;
@@ -187,9 +237,9 @@ st.markdown(
         }
         .tier-badge-3 {
             display: inline-block;
-            background-color: #30363d;
-            color: #c9d1d9;
-            font-size: 0.68rem;
+            background-color: #334155;
+            color: #cbd5e1;
+            font-size: 0.66rem;
             font-weight: 700;
             padding: 2px 8px;
             border-radius: 999px;
@@ -197,30 +247,35 @@ st.markdown(
             text-transform: uppercase;
         }
         .pick-title {
-            font-size: 1.08rem;
+            font-size: 1.04rem;
             font-weight: 800;
             color: #ffffff;
-            margin-top: 5px;
-            margin-bottom: 3px;
+            margin-top: 4px;
+            margin-bottom: 2px;
         }
         .pick-metrics {
-            font-size: 0.78rem;
-            color: #c9d1d9;
-            margin-bottom: 6px;
+            font-size: 0.75rem;
+            color: #cbd5e1;
+            margin-bottom: 5px;
         }
         .pick-why {
-            font-size: 0.78rem;
-            color: #e6edf3;
-            background-color: rgba(13, 17, 23, 0.55);
+            font-size: 0.76rem;
+            color: #f1f5f9;
+            background-color: rgba(2, 6, 23, 0.55);
             border-radius: 7px;
-            padding: 7px 9px;
-            line-height: 1.42;
+            padding: 6px 8px;
+            line-height: 1.38;
+        }
+        /* Tighten Streamlit widget vertical margins for fast zero-scroll mobile entry */
+        div[data-testid="stSelectbox"], div[data-testid="stNumberInput"] {
+            margin-bottom: -0.35rem;
         }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
+# Fixed 85% Market / 15% Power Rating blend in background
 VEGAS_WEIGHT = 0.85
 
 TEAMS = [
@@ -269,13 +324,14 @@ ESPN_TEAM_MAP = {
 
 ACTIVE_INJURY_STATUSES = {"out", "doubtful", "questionable"}
 
+# Injury options include both point deduction AND automatic SD volatility multiplier
 INJURY_OPTIONS = {
-    "No injuries (0.0) - Full active roster": 0.0,
-    "QB1 Out - Priced In (-1.5) - Line moved": -1.5,
-    "QB1 Out - Not Priced In (-4.5) - Late scratch": -4.5,
-    "Elite WR1 / RB1 Out (-1.5) - Top skill out": -1.5,
-    "Multiple Key Starters Out (-3.0) - 3+ starters": -3.0,
-    "Pass Rusher / CB1 Out (-1.0) - Defense starter": -1.0,
+    "No injuries (0.0) - Full active roster": {"pts": 0.0, "sd_mult": 1.00},
+    "QB1 Out - Priced In (-1.5) - Line moved": {"pts": -1.5, "sd_mult": 1.15},
+    "QB1 Out - Not Priced In (-4.5) - Late scratch": {"pts": -4.5, "sd_mult": 1.15},
+    "Elite WR1 / RB1 Out (-1.5) - Top skill out": {"pts": -1.5, "sd_mult": 1.00},
+    "Multiple Key Starters Out (-3.0) - 3+ starters": {"pts": -3.0, "sd_mult": 1.05},
+    "Pass Rusher / CB1 Out (-1.0) - Defense starter": {"pts": -1.0, "sd_mult": 1.00},
 }
 
 WEATHER_OPTIONS = {
@@ -370,10 +426,11 @@ def fetch_nfl_injuries():
     return injuries_by_team
 
 
-def evaluate_injury_auto_suggest(team_injuries: list):
+def evaluate_injury_recommendation(team_injuries: list):
+    """Evaluates Out/Doubtful/Questionable players and returns the exact dropdown option + brief reason."""
     default_label = "No injuries (0.0) - Full active roster"
     if not team_injuries:
-        return default_label, "Clean report"
+        return default_label, "No active injuries reported"
 
     out_or_doubtful = [
         p for p in team_injuries
@@ -393,42 +450,43 @@ def evaluate_injury_auto_suggest(team_injuries: list):
         names = ", ".join(p["Player"] for p in qb_out)
         return (
             "QB1 Out - Priced In (-1.5) - Line moved",
-            f"QB {qb_out[0]['Status']}: {names}",
+            f"QB {qb_out[0]['Status']} ({names}) - use -4.5 only if late scratch",
         )
     if qb_q:
         names = ", ".join(p["Player"] for p in qb_q)
         return (
             "QB1 Out - Priced In (-1.5) - Line moved",
-            f"QB Questionable: {names}",
+            f"QB Questionable ({names}) - keep 0.0 if confirmed playing",
         )
     if len(out_or_doubtful) >= 3:
         return (
             "Multiple Key Starters Out (-3.0) - 3+ starters",
-            f"{len(out_or_doubtful)} Out/Doubtful",
+            f"{len(out_or_doubtful)} players listed Out/Doubtful",
         )
     if skill_out:
         names = ", ".join(f"{p['Player']} ({p['Pos']})" for p in skill_out[:2])
         return (
             "Elite WR1 / RB1 Out (-1.5) - Top skill out",
-            f"Out/Doubtful: {names}",
+            f"Key skill player Out/Doubtful: {names}",
         )
     if def_out:
         names = ", ".join(f"{p['Player']} ({p['Pos']})" for p in def_out[:2])
         return (
             "Pass Rusher / CB1 Out (-1.0) - Defense starter",
-            f"Out/Doubtful: {names}",
+            f"Defensive starter Out/Doubtful: {names}",
         )
 
     return (
         default_label,
-        f"{len(questionable)} Questionable",
+        f"{len(questionable)} Questionable only (monitor pregame)",
     )
 
 
-def render_inline_team_injuries(team_name: str, team_injuries: list, suggested_label: str, reason: str):
+def render_inline_team_injuries(team_name: str, team_injuries: list, rec_label: str, reason: str):
+    """Renders compact recommendation + Out/Doubtful/Questionable list directly below the dropdown."""
     if not team_injuries:
         st.markdown(
-            f"<div class='inj-card-clean'>OK - <b>{team_name}:</b> No Out, Doubtful, or Questionable players</div>",
+            f"<div class='inj-card-clean'>✅ <b>{team_name}:</b> No Out, Doubtful, or Questionable players &rarr; Keep <b>No injuries (0.0)</b></div>",
             unsafe_allow_html=True,
         )
         return
@@ -443,12 +501,12 @@ def render_inline_team_injuries(team_name: str, team_injuries: list, suggested_l
             f"<span class='{tag_class}'>[{short_st}]</span> <b>{p['Player']}</b> {p['Pos']}{inj_note}"
         )
 
-    short_preset = suggested_label.split(" - ")[0]
-    players_html = "<br>".join(formatted_players)
+    short_rec = rec_label.split(" - ")[0]
+    players_inline = " &nbsp;&bull;&nbsp; ".join(formatted_players)
     st.markdown(
         f"<div class='inj-card'>"
-        f"<div style='color:#8b949e; font-size:0.72rem; margin-bottom:4px;'>Auto-pick: <b>{short_preset}</b> ({reason})</div>"
-        f"{players_html}"
+        f"<div class='inj-rec-bar'>💡 Recommended: {short_rec} ({reason})</div>"
+        f"{players_inline}"
         f"</div>",
         unsafe_allow_html=True,
     )
@@ -464,17 +522,15 @@ def snap_to_key_number(scores: np.ndarray) -> np.ndarray:
 def run_simulation(
     away_stats,
     home_stats,
-    away_spread,
+    home_spread,
     total_line,
     weather_adj,
     corr,
-    away_inj_adj,
-    home_inj_adj,
-    away_backup_var,
-    home_backup_var,
+    away_inj_cfg,
+    home_inj_cfg,
     n_sims=10000,
 ):
-    home_spread = -away_spread
+    away_spread = -home_spread
 
     vegas_away = (total_line / 2.0) - (away_spread / 2.0)
     vegas_home = (total_line / 2.0) - (home_spread / 2.0)
@@ -493,18 +549,19 @@ def run_simulation(
         + ((1.0 - VEGAS_WEIGHT) * pwr_away * pace_factor)
         + away_rz_to
         + (weather_adj / 2.0)
-        + away_inj_adj
+        + away_inj_cfg["pts"]
     )
     mean_home = (
         (VEGAS_WEIGHT * vegas_home)
         + ((1.0 - VEGAS_WEIGHT) * pwr_home * pace_factor)
         + home_rz_to
         + (weather_adj / 2.0)
-        + home_inj_adj
+        + home_inj_cfg["pts"]
     )
 
-    std_away = away_stats["stdev"] * (1.15 if away_backup_var else 1.0)
-    std_home = home_stats["stdev"] * (1.15 if home_backup_var else 1.0)
+    # Backup QB / multi-starter variance automatically applied from injury dropdown
+    std_away = away_stats["stdev"] * away_inj_cfg["sd_mult"]
+    std_home = home_stats["stdev"] * home_inj_cfg["sd_mult"]
 
     cov = np.array([
         [std_away ** 2, corr * std_away * std_home],
@@ -567,55 +624,56 @@ def build_pick_why(
     a_st: dict,
     h_st: dict,
     weather_adj: float,
-    away_inj_adj: float,
-    home_inj_adj: float,
+    away_inj_pts: float,
+    home_inj_pts: float,
 ) -> str:
     reasons = []
     proj_margin_home = res["proj_margin"]
-    home_spread = -meta["away_spread"]
+    home_spread = meta["home_spread"]
+    away_spread = -home_spread
 
     if market_type == "away_spread":
         proj_away_margin = -proj_margin_home
-        cover_cushion = proj_away_margin + meta["away_spread"]
+        cover_cushion = proj_away_margin + away_spread
         reasons.append(
-            f"Model projects <b>{meta['away']}</b> at <b>{proj_away_margin:+.1f}</b> vs. market spread <b>{meta['away_spread']:+.1f}</b> ({cover_cushion:+.1f} pt cover cushion)."
+            f"Model projects <b>{meta['away']}</b> at <b>{proj_away_margin:+.1f}</b> vs. spread <b>{away_spread:+.1f}</b> ({cover_cushion:+.1f} pt cover cushion)."
         )
         if a_st["off"] > h_st["def"]:
             reasons.append(
                 f"{meta['away']} offense ({a_st['off']:.1f} PPG) holds an efficiency edge over {meta['home']} defense ({h_st['def']:.1f} PPG allowed)."
             )
-        if home_inj_adj < away_inj_adj:
+        if home_inj_pts < away_inj_pts:
             reasons.append(
-                f"{meta['home']} carries a heavier injury deduction ({home_inj_adj:+.1f} pts vs {away_inj_adj:+.1f} pts)."
+                f"{meta['home']} carries a heavier injury deduction ({home_inj_pts:+.1f} pts vs {away_inj_pts:+.1f} pts)."
             )
-        elif away_inj_adj < 0:
+        elif away_inj_pts < 0:
             reasons.append(
-                f"Simulations absorb {meta['away']}'s {away_inj_adj:+.1f} pt injury hit and still clear the number."
+                f"Simulations absorb {meta['away']}'s {away_inj_pts:+.1f} pt injury hit and still clear the number."
             )
 
     elif market_type == "home_spread":
         cover_cushion = proj_margin_home + home_spread
         reasons.append(
-            f"Model projects <b>{meta['home']}</b> by <b>{proj_margin_home:+.1f}</b> vs. market spread <b>{home_spread:+.1f}</b> ({cover_cushion:+.1f} pt cover cushion + home field)."
+            f"Model projects <b>{meta['home']}</b> by <b>{proj_margin_home:+.1f}</b> vs. spread <b>{home_spread:+.1f}</b> ({cover_cushion:+.1f} pt cover cushion + home field)."
         )
         if h_st["off"] > a_st["def"]:
             reasons.append(
                 f"{meta['home']} offense ({h_st['off']:.1f} PPG) outpaces {meta['away']} defense ({a_st['def']:.1f} PPG allowed)."
             )
-        if away_inj_adj < home_inj_adj:
+        if away_inj_pts < home_inj_pts:
             reasons.append(
-                f"{meta['away']} is penalized {away_inj_adj:+.1f} pts for injuries compared to {home_inj_adj:+.1f} pts for {meta['home']}."
+                f"{meta['away']} is penalized {away_inj_pts:+.1f} pts for injuries compared to {home_inj_pts:+.1f} pts for {meta['home']}."
             )
-        elif home_inj_adj < 0:
+        elif home_inj_pts < 0:
             reasons.append(
-                f"Simulations absorb {meta['home']}'s {home_inj_adj:+.1f} pt injury hit and still cover."
+                f"Simulations absorb {meta['home']}'s {home_inj_pts:+.1f} pt injury hit and still cover."
             )
 
     elif market_type == "over":
         diff = res["proj_total"] - meta["total_line"]
         avg_pace = (a_st["pace"] + h_st["pace"]) / 2.0
         reasons.append(
-            f"Simulated combined score averages <b>{res['proj_total']:.1f}</b>, clearing the <b>{meta['total_line']}</b> total by <b>{diff:+.1f} pts</b>."
+            f"Simulated score averages <b>{res['proj_total']:.1f}</b>, clearing the <b>{meta['total_line']}</b> total by <b>{diff:+.1f} pts</b>."
         )
         if avg_pace < 27.5:
             reasons.append(
@@ -630,15 +688,15 @@ def build_pick_why(
         diff = meta["total_line"] - res["proj_total"]
         avg_pace = (a_st["pace"] + h_st["pace"]) / 2.0
         reasons.append(
-            f"Simulated combined score averages <b>{res['proj_total']:.1f}</b>, landing <b>{diff:.1f} pts</b> below the <b>{meta['total_line']}</b> line."
+            f"Simulated score averages <b>{res['proj_total']:.1f}</b>, landing <b>{diff:.1f} pts</b> below the <b>{meta['total_line']}</b> line."
         )
         if weather_adj < 0:
             reasons.append(
                 f"Weather drag ({weather_adj:+.1f} pts) suppresses passing efficiency and long field goals."
             )
-        if (away_inj_adj + home_inj_adj) < 0:
+        if (away_inj_pts + home_inj_pts) < 0:
             reasons.append(
-                f"Combined injury deductions ({away_inj_adj + home_inj_adj:+.1f} pts) trim expected offensive output."
+                f"Combined injury deductions ({away_inj_pts + home_inj_pts:+.1f} pts) trim expected offensive output."
             )
         if avg_pace >= 27.5:
             reasons.append(
@@ -653,7 +711,7 @@ if "game_log" not in st.session_state:
         columns=[
             "Date",
             "Matchup",
-            "Spread",
+            "Home Spread",
             "Total",
             "Proj Score",
             "Top Pick",
@@ -664,11 +722,15 @@ if "game_log" not in st.session_state:
         ]
     )
 
+# Clean, Unclipped Top Banner
 st.markdown(
     """
-    <div class="app-header">
-        <div class="app-title">🏈 Degen Edge Sim</div>
-        <div class="app-sub">10,000-Trial NFL Monte Carlo | 85/15 Market & Power Model</div>
+    <div class="app-banner">
+        <div class="banner-left">
+            <div class="banner-title">🏈 Degen Edge Sim</div>
+            <div class="banner-sub">10,000-Trial NFL Monte Carlo Engine</div>
+        </div>
+        <div class="banner-pill">85/15 Sharp Model</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -680,7 +742,8 @@ injuries_data = fetch_nfl_injuries()
 tab_sim, tab_log, tab_info = st.tabs(["🎲 Simulate", "📒 GameLog", "ℹ️ Info"])
 
 with tab_sim:
-    st.markdown("<div class='step-header'>1. Select Matchup</div>", unsafe_allow_html=True)
+    # 1. Matchup Selection (Compact 2-Column)
+    st.markdown("<div class='sec-hdr'>1. Matchup</div>", unsafe_allow_html=True)
     col_a, col_h = st.columns(2)
     with col_a:
         away_team = st.selectbox("✈️ Away Team", TEAMS, index=TEAMS.index("Kansas City"))
@@ -697,16 +760,24 @@ with tab_sim:
             unsafe_allow_html=True,
         )
 
-    st.markdown("<div class='step-header'>2. Enter Vegas Lines</div>", unsafe_allow_html=True)
+    # 2. Home Team Spread & Total (Compact 2-Column with brief Favorite/Underdog cue)
+    st.markdown("<div class='sec-hdr'>2. Vegas Lines</div>", unsafe_allow_html=True)
     m1, m2 = st.columns(2)
     with m1:
-        away_spread = st.number_input(
-            f"{away_team} Spread",
+        home_spread = st.number_input(
+            f"🏠 {home_team} Spread",
             min_value=-30.0,
             max_value=30.0,
-            value=2.5,
+            value=-2.5,
             step=0.5,
         )
+        if home_spread < 0:
+            role_txt = f"<span class='fav-tag'>(-) Favorite</span> | {away_team} {-home_spread:+.1f}"
+        elif home_spread > 0:
+            role_txt = f"<span class='dog-tag'>(+) Underdog</span> | {away_team} {-home_spread:+.1f}"
+        else:
+            role_txt = "Pick'em (0.0)"
+        st.markdown(f"<div class='line-hint'>{role_txt}</div>", unsafe_allow_html=True)
     with m2:
         total_line = st.number_input(
             "Over / Under",
@@ -715,81 +786,86 @@ with tab_sim:
             value=48.5,
             step=0.5,
         )
+        st.markdown("<div class='line-hint'>Combined game total</div>", unsafe_allow_html=True)
 
-    st.markdown("<div class='step-header'>3. Injuries & Adjustments</div>", unsafe_allow_html=True)
+    # 3. Injuries & Inline Recommendations (Compact 2-Column so zero scrolling is needed)
+    st.markdown("<div class='sec-hdr'>3. Injuries & Recommendations</div>", unsafe_allow_html=True)
 
     away_full = ESPN_TEAM_MAP.get(away_team, away_team)
     home_full = ESPN_TEAM_MAP.get(home_team, home_team)
     away_inj_list = injuries_data.get(away_full, [])
     home_inj_list = injuries_data.get(home_full, [])
 
-    suggested_away_inj, away_reason = evaluate_injury_auto_suggest(away_inj_list)
-    suggested_home_inj, home_reason = evaluate_injury_auto_suggest(home_inj_list)
-
+    rec_away_inj, away_reason = evaluate_injury_recommendation(away_inj_list)
+    rec_home_inj, home_reason = evaluate_injury_recommendation(home_inj_list)
     inj_keys = list(INJURY_OPTIONS.keys())
 
-    away_inj_label = st.selectbox(
-        f"✈️ {away_team} Injury Adjustment",
-        inj_keys,
-        index=inj_keys.index(suggested_away_inj) if suggested_away_inj in inj_keys else 0,
-        key=f"inj_away_{away_team}",
-    )
-    render_inline_team_injuries(away_team, away_inj_list, suggested_away_inj, away_reason)
+    ic1, ic2 = st.columns(2)
+    with ic1:
+        away_inj_label = st.selectbox(
+            f"✈️ {away_team} Injury",
+            inj_keys,
+            index=inj_keys.index(rec_away_inj) if rec_away_inj in inj_keys else 0,
+            key=f"inj_away_{away_team}",
+        )
+        render_inline_team_injuries(away_team, away_inj_list, rec_away_inj, away_reason)
+    with ic2:
+        home_inj_label = st.selectbox(
+            f"🏠 {home_team} Injury",
+            inj_keys,
+            index=inj_keys.index(rec_home_inj) if rec_home_inj in inj_keys else 0,
+            key=f"inj_home_{home_team}",
+        )
+        render_inline_team_injuries(home_team, home_inj_list, rec_home_inj, home_reason)
 
-    home_inj_label = st.selectbox(
-        f"🏠 {home_team} Injury Adjustment",
-        inj_keys,
-        index=inj_keys.index(suggested_home_inj) if suggested_home_inj in inj_keys else 0,
-        key=f"inj_home_{home_team}",
-    )
-    render_inline_team_injuries(home_team, home_inj_list, suggested_home_inj, home_reason)
+    # 4. Weather & Game Script (Compact 2-Column directly above Run button)
+    st.markdown("<div class='sec-hdr'>4. Environment & Script</div>", unsafe_allow_html=True)
+    e1, e2 = st.columns(2)
+    with e1:
+        weather_label = st.selectbox("🌤️ Weather", list(WEATHER_OPTIONS.keys()))
+    with e2:
+        script_label = st.selectbox("📈 Game Script", list(SCRIPT_OPTIONS.keys()))
 
-    with st.expander("⚙️ Weather, Game Script & Backup QB", expanded=False):
-        weather_label = st.selectbox("Weather / Wind", list(WEATHER_OPTIONS.keys()))
-        script_label = st.selectbox("Game Script Correlation", list(SCRIPT_OPTIONS.keys()))
-        b1, b2 = st.columns(2)
-        with b1:
-            away_backup_var = st.checkbox(f"{away_team} Backup QB (+15% SD)", value=False)
-        with b2:
-            home_backup_var = st.checkbox(f"{home_team} Backup QB (+15% SD)", value=False)
-
+    st.write("")
     if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True):
         w_adj = WEATHER_OPTIONS[weather_label]
         c_val = SCRIPT_OPTIONS[script_label]
-        a_inj = INJURY_OPTIONS[away_inj_label]
-        h_inj = INJURY_OPTIONS[home_inj_label]
+        a_inj_cfg = INJURY_OPTIONS[away_inj_label]
+        h_inj_cfg = INJURY_OPTIONS[home_inj_label]
 
         res = run_simulation(
             away_stats=a_st,
             home_stats=h_st,
-            away_spread=away_spread,
+            home_spread=home_spread,
             total_line=total_line,
             weather_adj=w_adj,
             corr=c_val,
-            away_inj_adj=a_inj,
-            home_inj_adj=h_inj,
-            away_backup_var=away_backup_var,
-            home_backup_var=home_backup_var,
+            away_inj_cfg=a_inj_cfg,
+            home_inj_cfg=h_inj_cfg,
         )
         st.session_state.last_sim = res
         st.session_state.last_meta = {
             "away": away_team,
             "home": home_team,
-            "away_spread": away_spread,
+            "home_spread": home_spread,
             "total_line": total_line,
             "a_st": a_st,
             "h_st": h_st,
             "weather_adj": w_adj,
-            "away_inj_adj": a_inj,
-            "home_inj_adj": h_inj,
+            "away_inj_pts": a_inj_cfg["pts"],
+            "home_inj_pts": h_inj_cfg["pts"],
         }
 
+    # ==========================================
+    # SIMULATION OUTPUTS & TIER 1-3 PICKS
+    # ==========================================
     if "last_sim" in st.session_state:
         res = st.session_state.last_sim
         meta = st.session_state.last_meta
-        home_spread = -meta["away_spread"]
+        h_sp = meta["home_spread"]
+        a_sp = -h_sp
 
-        st.markdown("<div class='step-header'>4. Projected Score & Probabilities</div>", unsafe_allow_html=True)
+        st.markdown("<div class='sec-hdr'>5. Model Projection</div>", unsafe_allow_html=True)
 
         st.markdown(
             f"""
@@ -808,8 +884,8 @@ with tab_sim:
                 f"""
                 <div class="metric-box">
                     <div class="metric-box-title">Spread Cover %</div>
-                    <div class="metric-box-row">{meta['away']} ({meta['away_spread']:+.1f}): {res['away_cover']:.1f}%</div>
-                    <div class="metric-box-row">{meta['home']} ({home_spread:+.1f}): {res['home_cover']:.1f}%</div>
+                    <div class="metric-box-row">{meta['away']} ({a_sp:+.1f}): {res['away_cover']:.1f}%</div>
+                    <div class="metric-box-row">{meta['home']} ({h_sp:+.1f}): {res['home_cover']:.1f}%</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -834,18 +910,18 @@ with tab_sim:
             unsafe_allow_html=True,
         )
 
-        st.markdown("<div class='step-header'>5. Recommended Picks & Why</div>", unsafe_allow_html=True)
+        st.markdown("<div class='sec-hdr'>6. Recommended Picks & Why</div>", unsafe_allow_html=True)
 
         candidates = [
             {
-                "type": "away_spread",
-                "label": f"{meta['away']} {meta['away_spread']:+.1f}",
-                "prob": res["away_cover"],
+                "type": "home_spread",
+                "label": f"{meta['home']} {h_sp:+.1f}",
+                "prob": res["home_cover"],
             },
             {
-                "type": "home_spread",
-                "label": f"{meta['home']} {home_spread:+.1f}",
-                "prob": res["home_cover"],
+                "type": "away_spread",
+                "label": f"{meta['away']} {a_sp:+.1f}",
+                "prob": res["away_cover"],
             },
             {
                 "type": "over",
@@ -870,8 +946,8 @@ with tab_sim:
                 a_st=meta["a_st"],
                 h_st=meta["h_st"],
                 weather_adj=meta["weather_adj"],
-                away_inj_adj=meta["away_inj_adj"],
-                home_inj_adj=meta["home_inj_adj"],
+                away_inj_pts=meta["away_inj_pts"],
+                home_inj_pts=meta["home_inj_pts"],
             )
             st.markdown(
                 f"""
@@ -889,7 +965,7 @@ with tab_sim:
             "Market": [c["label"] for c in ranked_picks],
             "Win %": [c["prob"] for c in ranked_picks],
         }).set_index("Market")
-        st.bar_chart(chart_df, height=195)
+        st.bar_chart(chart_df, height=190)
         st.caption("52.4% Break-Even | 53.5% Tier 2 | 56.0%+ Tier 1")
 
         top_pick = ranked_picks[0]
@@ -898,7 +974,7 @@ with tab_sim:
             new_row = pd.DataFrame([{
                 "Date": datetime.now().strftime("%Y-%m-%d"),
                 "Matchup": f"{meta['away']} @ {meta['home']}",
-                "Spread": f"{meta['home']} {home_spread:+.1f}",
+                "Home Spread": f"{meta['home']} {h_sp:+.1f}",
                 "Total": meta["total_line"],
                 "Proj Score": f"{res['proj_away']:.1f}-{res['proj_home']:.1f}",
                 "Top Pick": top_pick["label"],
@@ -911,7 +987,7 @@ with tab_sim:
             st.success(f"Logged **{top_pick['label']}** ({top_tier_label})!")
 
 with tab_log:
-    st.markdown("<div class='step-header'>Saved Picks & Results</div>", unsafe_allow_html=True)
+    st.markdown("<div class='sec-hdr'>Saved Picks & Results</div>", unsafe_allow_html=True)
     edited_df = st.data_editor(
         st.session_state.game_log,
         num_rows="dynamic",
@@ -930,12 +1006,12 @@ with tab_log:
     )
 
 with tab_info:
-    st.markdown("<div class='step-header'>How Degen Edge Sim Works</div>", unsafe_allow_html=True)
+    st.markdown("<div class='sec-hdr'>How Degen Edge Sim Works</div>", unsafe_allow_html=True)
     st.markdown(
         """
-        - **Fixed 85/15 Market & Power Blend:** Automatically blends 85% Vegas implied scores with 15% TeamRankings offensive/defensive efficiency, pace, red-zone TD %, and turnover margin.
-        - **Inline Injury Filter:** Shows only **Out**, **Doubtful**, and **Questionable** players directly under each team's injury dropdown and auto-selects the matching adjustment.
-        - **10,000 Correlated Sims:** Draws correlated scores snapped to NFL key numbers (`3, 7, 10, 14, 17, 20, 24, 27...`).
+        - **Home Spread Convention:** Enter the **Home Team** point spread (`-` = Home Favorite, `+` = Home Underdog). Away spread flips automatically.
+        - **Fixed 85/15 Model Blend:** Runs 85% Vegas implied scores blended with 15% TeamRankings offensive/defensive efficiency, pace, red-zone TD %, and turnover margin in the background.
+        - **Automatic Injury & QB Variance:** Selecting a QB1 Out option automatically applies both the point adjustment (`-1.5` or `-4.5`) and the `+15%` backup QB standard deviation bump.
         - **Confidence Tiers:**
             - **🔥 Tier 1 (56.0%+):** Strong Play (+3.6% edge over -110 break-even).
             - **⚡ Tier 2 (53.5%-55.9%):** Value Edge.
