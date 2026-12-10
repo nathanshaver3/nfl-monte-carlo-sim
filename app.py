@@ -1,293 +1,56 @@
 import streamlit as st
-import numpy as np
 import pandas as pd
+import numpy as np
 import requests
-from io import StringIO
 from datetime import datetime
+from bs4 import BeautifulSoup
 
-st.set_page_config(page_title="Degen Edge Sim", page_icon="🏈", layout="centered")
+# ==========================================
+# PAGE CONFIG & MOBILE STYLING
+# ==========================================
+st.set_page_config(
+    page_title="Degen Edge Sim | NFL Monte Carlo",
+    page_icon="🏈",
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
 
-# --- CUSTOM MODERN SPORTSBOOK UI STYLING ---
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-
-html, body, [class*="css"] {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-}
-
-.block-container {
-    padding-top: 3.5rem !important;
-    padding-bottom: 3rem !important;
-    max-width: 720px;
-    margin: 0 auto !important;
-}
-
-/* Header Banner */
-.hero-header {
-    background: linear-gradient(135deg, #0f172a 0%, #1e293b 60%, #064e3b 100%);
-    border: 1px solid rgba(16, 185, 129, 0.35);
-    border-radius: 16px;
-    padding: 20px 22px;
-    margin-bottom: 16px;
-    text-align: center;
-    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.35);
-}
-.hero-title {
-    font-size: 1.65rem;
-    font-weight: 800;
-    color: #f8fafc;
-    letter-spacing: -0.02em;
-    margin: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-}
-.hero-sub {
-    font-size: 0.85rem;
-    color: #94a3b8;
-    margin-top: 5px;
-    margin-bottom: 0;
-}
-
-/* Spread Confirmation Badge */
-.spread-confirm {
-    background: rgba(56, 189, 248, 0.12);
-    border: 1px solid rgba(56, 189, 248, 0.32);
-    color: #e0f2fe;
-    border-radius: 10px;
-    padding: 8px 12px;
-    font-size: 0.84rem;
-    font-weight: 600;
-    text-align: center;
-    margin-top: 8px;
-}
-
-/* Read-Only Team Snapshot Cards */
-.team-snap-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 10px;
-    margin-top: 10px;
-}
-.team-snap-card {
-    background: rgba(15, 23, 42, 0.72);
-    border: 1px solid rgba(148, 163, 184, 0.22);
-    border-radius: 12px;
-    padding: 12px 14px;
-}
-.team-snap-hdr {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 8px;
-    padding-bottom: 6px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-}
-.team-snap-name {
-    font-size: 0.96rem;
-    font-weight: 800;
-    color: #f8fafc;
-}
-.team-snap-tag {
-    font-size: 0.68rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: rgba(56, 189, 248, 0.16);
-    color: #38bdf8;
-}
-.team-snap-tag-home {
-    background: rgba(16, 185, 129, 0.16);
-    color: #10b981;
-}
-.team-snap-metrics {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 6px;
-    text-align: center;
-}
-.ts-m-lbl {
-    font-size: 0.66rem;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: #94a3b8;
-    font-weight: 600;
-}
-.ts-m-val {
-    font-size: 0.98rem;
-    font-weight: 800;
-    color: #f1f5f9;
-    margin-top: 1px;
-}
-
-/* Status Pill */
-.status-pill {
-    display: block;
-    text-align: center;
-    padding: 6px 12px;
-    border-radius: 999px;
-    font-size: 0.76rem;
-    font-weight: 600;
-    margin-top: 10px;
-}
-.status-live {
-    background: rgba(16, 185, 129, 0.14);
-    color: #10b981;
-    border: 1px solid rgba(16, 185, 129, 0.3);
-}
-.status-offline {
-    background: rgba(245, 158, 11, 0.14);
-    color: #f59e0b;
-    border: 1px solid rgba(245, 158, 11, 0.3);
-}
-
-/* Best Play Hero Card */
-.pick-banner {
-    border-radius: 14px;
-    padding: 18px 20px;
-    margin-bottom: 14px;
-    text-align: center;
-    border: 1px solid rgba(148, 163, 184, 0.25);
-}
-.tier-1 {
-    background: linear-gradient(135deg, rgba(6, 78, 59, 0.92), rgba(15, 23, 42, 0.96));
-    border-color: #10b981;
-}
-.tier-2 {
-    background: linear-gradient(135deg, rgba(120, 53, 15, 0.88), rgba(15, 23, 42, 0.96));
-    border-color: #f59e0b;
-}
-.tier-3 {
-    background: linear-gradient(135deg, rgba(30, 41, 59, 0.92), rgba(15, 23, 42, 0.96));
-    border-color: #64748b;
-}
-.tier-badge {
-    display: inline-block;
-    font-size: 0.72rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    padding: 3px 10px;
-    border-radius: 999px;
-    margin-bottom: 6px;
-}
-.badge-1 { background: #10b981; color: #022c22; }
-.badge-2 { background: #f59e0b; color: #451a03; }
-.badge-3 { background: #475569; color: #f8fafc; }
-
-.pick-title {
-    font-size: 1.5rem;
-    font-weight: 800;
-    color: #ffffff;
-    margin: 2px 0;
-}
-.pick-sub {
-    font-size: 0.8rem;
-    color: #cbd5e1;
-    margin: 0;
-}
-
-/* Metric Cards */
-.stat-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
-    margin: 12px 0;
-}
-.stat-box {
-    background: rgba(30, 41, 59, 0.65);
-    border: 1px solid rgba(148, 163, 184, 0.2);
-    border-radius: 12px;
-    padding: 12px 10px;
-    text-align: center;
-}
-.stat-lbl {
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: #94a3b8;
-    font-weight: 600;
-}
-.stat-val {
-    font-size: 1.2rem;
-    font-weight: 800;
-    color: #f8fafc;
-    margin-top: 2px;
-}
-.stat-delta {
-    font-size: 0.76rem;
-    font-weight: 600;
-    color: #38bdf8;
-    margin-top: 2px;
-}
-
-/* Market Cards */
-.mkt-card {
-    background: rgba(15, 23, 42, 0.65);
-    border: 1px solid rgba(148, 163, 184, 0.2);
-    border-radius: 12px;
-    padding: 14px;
-    height: 100%;
-}
-.mkt-hdr {
-    font-size: 0.82rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: #94a3b8;
-    margin-bottom: 10px;
-}
-.mkt-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 6px 0;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-    font-size: 0.92rem;
-}
-.mkt-row:last-child { border-bottom: none; }
-.mkt-pct {
-    font-weight: 800;
-    font-size: 0.98rem;
-}
-.pct-hot { color: #10b981; }
-.pct-warm { color: #f59e0b; }
-.pct-cold { color: #e2e8f0; }
-
-/* Moneyline Split Bar */
-.ml-bar-wrap {
-    width: 100%;
-    height: 10px;
-    background: #334155;
-    border-radius: 999px;
-    overflow: hidden;
-    display: flex;
-    margin: 8px 0 6px 0;
-}
-.ml-bar-away { background: #38bdf8; height: 100%; }
-.ml-bar-home { background: #10b981; height: 100%; }
-
-/* Tabs polish */
-.stTabs [data-baseweb="tab-list"] {
-    gap: 6px;
-    background: rgba(15, 23, 42, 0.5);
-    padding: 5px;
-    border-radius: 12px;
-    border: 1px solid rgba(148, 163, 184, 0.18);
-    justify-content: center;
-}
-.stTabs [data-baseweb="tab"] {
-    border-radius: 8px;
-    padding: 8px 16px;
-    font-weight: 600;
-}
+    .block-container {
+        padding-top: 1.2rem;
+        padding-bottom: 2rem;
+        padding-left: 1rem;
+        padding-right: 1rem;
+    }
+    .metric-card {
+        background-color: #161b22;
+        border: 1px solid #30363d;
+        border-radius: 10px;
+        padding: 14px;
+        text-align: center;
+        margin-bottom: 10px;
+    }
+    .metric-title {
+        font-size: 0.82rem;
+        color: #8b949e;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+    .metric-value {
+        font-size: 1.45rem;
+        font-weight: 700;
+        color: #f0f6fc;
+    }
+    .tier-1 { color: #3fb950; font-weight: bold; }
+    .tier-2 { color: #d29922; font-weight: bold; }
+    .tier-3 { color: #8b949e; }
 </style>
 """, unsafe_allow_html=True)
 
+# ==========================================
+# CONSTANTS & MAPPINGS
+# ==========================================
 TEAMS = [
     "Arizona", "Atlanta", "Baltimore", "Buffalo", "Carolina", "Chicago",
     "Cincinnati", "Cleveland", "Dallas", "Denver", "Detroit", "Green Bay",
@@ -297,544 +60,589 @@ TEAMS = [
     "San Francisco", "Seattle", "Tampa Bay", "Tennessee", "Washington"
 ]
 
-NFLVERSE_TO_TR = {
-    "ARI": "Arizona", "ATL": "Atlanta", "BAL": "Baltimore", "BUF": "Buffalo",
-    "CAR": "Carolina", "CHI": "Chicago", "CIN": "Cincinnati", "CLE": "Cleveland",
-    "DAL": "Dallas", "DEN": "Denver", "DET": "Detroit", "GB": "Green Bay",
-    "HOU": "Houston", "IND": "Indianapolis", "JAX": "Jacksonville", "KC": "Kansas City",
-    "LV": "Las Vegas", "LAC": "LA Chargers", "LA": "LA Rams", "LAR": "LA Rams",
-    "MIA": "Miami", "MIN": "Minnesota", "NE": "New England", "NO": "New Orleans",
-    "NYG": "NY Giants", "NYJ": "NY Jets", "PHI": "Philadelphia", "PIT": "Pittsburgh",
-    "SF": "San Francisco", "SEA": "Seattle", "TB": "Tampa Bay", "TEN": "Tennessee",
-    "WAS": "Washington"
+ESPN_TEAM_MAP = {
+    "Arizona": "Arizona Cardinals",
+    "Atlanta": "Atlanta Falcons",
+    "Baltimore": "Baltimore Ravens",
+    "Buffalo": "Buffalo Bills",
+    "Carolina": "Carolina Panthers",
+    "Chicago": "Chicago Bears",
+    "Cincinnati": "Cincinnati Bengals",
+    "Cleveland": "Cleveland Browns",
+    "Dallas": "Dallas Cowboys",
+    "Denver": "Denver Broncos",
+    "Detroit": "Detroit Lions",
+    "Green Bay": "Green Bay Packers",
+    "Houston": "Houston Texans",
+    "Indianapolis": "Indianapolis Colts",
+    "Jacksonville": "Jacksonville Jaguars",
+    "Kansas City": "Kansas City Chiefs",
+    "Las Vegas": "Las Vegas Raiders",
+    "LA Chargers": "Los Angeles Chargers",
+    "LA Rams": "Los Angeles Rams",
+    "Miami": "Miami Dolphins",
+    "Minnesota": "Minnesota Vikings",
+    "New England": "New England Patriots",
+    "New Orleans": "New Orleans Saints",
+    "NY Giants": "New York Giants",
+    "NY Jets": "New York Jets",
+    "Philadelphia": "Philadelphia Eagles",
+    "Pittsburgh": "Pittsburgh Steelers",
+    "San Francisco": "San Francisco 49ers",
+    "Seattle": "Seattle Seahawks",
+    "Tampa Bay": "Tampa Bay Buccaneers",
+    "Tennessee": "Tennessee Titans",
+    "Washington": "Washington Commanders",
 }
 
-# Offline fallback scores (used only if both live nflverse & ESPN feeds are unreachable)
-FALLBACK_SHEET1_SCORES = {
-    "Arizona": [7, 21, 16, 6, 17, 39, 26, 30, 24, 18, 33, 3, 7],
-    "Atlanta": [3, 23, 23, 29, 17, 13, 13, 35, 45, 0, 14],
-    "Baltimore": [17, 24, 13, 10, 20, 41, 34, 30, 10, 10, 33, 23],
-    "Buffalo": [41, 24, 26, 36, 26, 13, 36, 37, 33, 23, 31, 24],
-    "Carolina": [37, 32, 13, 21, 35, 34, 18, 25, 19, 20, 38, 17],
-    "Chicago": [3, 27, 23, 30, 27, 21, 27, 59, 7, 31, 34, 39],
-    "Cincinnati": [33, 17, 43, 38, 19, 20, 27, 31, 35, 34, 20, 10],
-    "Cleveland": [21, 27, 13, 27, 13, 27, 10, 23, 12, 27, 6, 22],
-    "Dallas": [37, 31, 16, 30, 40, 51, 38, 20, 34, 13, 38, 27, 10],
-    "Denver": [20, 30, 17, 28, 38, 41, 10, 14, 23, 30, 26, 5],
-    "Detroit": [31, 31, 20, 19, 35, 31, 35, 31, 26, 45, 19, 20],
-    "Green Bay": [14, 31, 23, 27, 10, 22, 20, 17, 17, 45, 13, 33],
-    "Houston": [31, 6, 30, 21, 26, 26, 17, 26, 34, 44, 24, 10],
-    "Indianapolis": [23, 19, 20, 24, 30, 30, 30, 22, 10, 7, 3],
-    "Jacksonville": [34, 35, 19, 31, 42, 37, 13, 22, 33, 40, 18, 9],
-    "Kansas City": [31, 33, 22, 35, 34, 10, 24, 30, 3, 24, 35, 17],
-    "Las Vegas": [27, 27, 30, 21, 13, 26, 35, 17, 38, 17, 24, 16],
-    "LA Chargers": [14, 14, 17, 22, 24, 10, 16, 23, 6, 9, 23, 12],
-    "LA Rams": [7, 28, 34, 16, 24, 26, 10, 26, 24, 35, 20, 34],
-    "Miami": [10, 24, 19, 9, 12, 13, 13, 10, 28, 22, 9, 10],
-    "Minnesota": [39, 15, 16, 6, 28, 30, 9, 23, 23, 15, 30, 10],
-    "New England": [20, 45, 26, 27, 26, 10, 6, 29, 24, 24, 10, 35],
-    "New Orleans": [27, 24, 13, 10, 23, 17, 20, 30, 24, 34, 13, 9],
-    "NY Giants": [28, 12, 36, 27, 21, 23, 23, 6, 27, 27, 19, 34],
-    "NY Jets": [17, 17, 25, 33, 12, 23, 24, 12, 19, 12, 27, 23],
-    "Philadelphia": [24, 20, 14, 21, 11, 19, 24, 7, 17, 10, 39, 38],
-    "Pittsburgh": [20, 30, 34, 27, 27, 13, 3, 24, 26, 16, 18, 16],
-    "San Francisco": [35, 36, 24, 23, 38, 35, 20, 27, 32, 20, 46, 33],
-    "Seattle": [13, 30, 29, 20, 17, 17, 36, 31, 31, 14, 21, 17],
-    "Tampa Bay": [19, 16, 14, 19, 16, 20, 20, 27, 24, 43, 24, 21],
-    "Tennessee": [10, 20, 3, 24, 23, 27, 7, 18, 26, 36, 30, 20],
-    "Washington": [33, 13, 27, 27, 13, 22, 22, 20, 17, 24, 27, 20],
+# Compact In-Dropdown Usage Cues
+INJURY_OPTIONS = {
+    "No injuries (0.0) — Full active roster": 0.0,
+    "QB1 Out — Priced In (-1.5) — Line already moved": -1.5,
+    "QB1 Out — Not Priced In (-4.5) — Late scratch / unadjusted": -4.5,
+    "Elite WR1 / RB1 Out (-1.5) — Top skill starter out": -1.5,
+    "Multiple Key Starters Out (-3.0) — 3+ starters / OL cluster": -3.0,
+    "Pass Rusher / CB1 Out (-1.0) — Key defensive starter out": -1.0,
 }
 
-st.session_state.setdefault("gamelog", pd.DataFrame(columns=["Date", "Matchup", "Vegas Line", "Model Line", "Edge", "O/U", "Model Tot", "Tot Edge", "Away ML %", "Home ML %", "Fair ML", "Best Play", "Tier", "Hit %"]))
-st.session_state.setdefault("res", None)
+WEATHER_OPTIONS = {
+    "Dome / Calm (<10 mph) — Neutral conditions": 0.0,
+    "Breezy / Light Rain (10–15 mph) — Slight passing drag": -1.5,
+    "Windy / Rain / Snow (15–20 mph) — Run-heavy / FG impact": -3.0,
+    "Severe Wind / Blizzard (20+ mph) — Major scoring suppression": -5.0,
+}
 
-@st.cache_data(ttl=21600, show_spinner=False)
-def load_live_stdevs():
-    """Fetches completed NFL game scores for the active season (Week 1 through Playoffs) and computes live STDEV.S per team."""
-    now = datetime.now()
-    season = now.year if now.month >= 8 else now.year - 1
+SCRIPT_OPTIONS = {
+    "Normal Game Play (+0.20) — Standard balanced flow": 0.20,
+    "Shootout (+0.35) — High pace, trailing team passes": 0.35,
+    "Run Heavy / Clock Control (-0.15) — Burn clock, fewer drives": -0.15,
+    "Blowout 10+ Spread (-0.25) — Garbage time / backups late": -0.25,
+}
 
-    # Primary Source: nflverse live schedules/scores CSV
-    try:
-        url = "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv"
-        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-        if resp.status_code == 200:
-            gdf = pd.read_csv(StringIO(resp.text))
-            sub = gdf[(gdf["season"] == season) & gdf["home_score"].notna() & gdf["away_score"].notna()]
-            if len(sub) >= 16:
-                team_pts = {t: [] for t in TEAMS}
-                for _, row in sub.iterrows():
-                    ht = NFLVERSE_TO_TR.get(str(row["home_team"]).strip())
-                    at = NFLVERSE_TO_TR.get(str(row["away_team"]).strip())
-                    if ht in team_pts:
-                        team_pts[ht].append(float(row["home_score"]))
-                    if at in team_pts:
-                        team_pts[at].append(float(row["away_score"]))
-                stdevs = {}
-                max_wk = int(sub["week"].max()) if "week" in sub.columns else 0
-                for t in TEAMS:
-                    pts = team_pts[t]
-                    if len(pts) > 1:
-                        stdevs[t] = round(float(np.std(pts, ddof=1)), 2)
-                    else:
-                        stdevs[t] = round(float(np.std(FALLBACK_SHEET1_SCORES[t], ddof=1)), 2)
-                return True, f"Live NFL {season} (Thru Wk {max_wk})", stdevs
-    except Exception:
-        pass
+KEY_NUMBERS = np.array([
+    0, 3, 6, 7, 10, 13, 14, 17, 20, 21, 23, 24, 27, 28, 30, 31, 34, 35, 37, 38, 41, 42, 45
+])
 
-    # Secondary Source: ESPN Scoreboard API across Weeks 1-22
-    try:
-        team_pts = {t: [] for t in TEAMS}
-        max_wk = 0
-        for stype, max_w in [(2, 18), (3, 5)]:
-            for wk in range(1, max_w + 1):
-                api_url = f"https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?seasontype={stype}&week={wk}&dates={season}"
-                r = requests.get(api_url, timeout=4)
-                if r.status_code != 200:
-                    break
-                events = r.json().get("events", [])
-                completed_in_wk = 0
-                for ev in events:
-                    comp = ev.get("competitions", [{}])[0]
-                    if comp.get("status", {}).get("type", {}).get("completed"):
-                        completed_in_wk += 1
-                        for c in comp.get("competitors", []):
-                            abbr = c.get("team", {}).get("abbreviation", "")
-                            tm = NFLVERSE_TO_TR.get(abbr)
-                            sc = c.get("score")
-                            if tm in team_pts and sc is not None:
-                                team_pts[tm].append(float(sc))
-                if completed_in_wk > 0:
-                    max_wk = wk if stype == 2 else 18 + wk
-                else:
-                    break
-        if sum(len(v) for v in team_pts.values()) >= 32:
-            stdevs = {
-                t: round(float(np.std(team_pts[t], ddof=1)), 2) if len(team_pts[t]) > 1
-                else round(float(np.std(FALLBACK_SHEET1_SCORES[t], ddof=1)), 2)
-                for t in TEAMS
-            }
-            return True, f"Live ESPN {season} (Thru Wk {max_wk})", stdevs
-    except Exception:
-        pass
-
-    fallback_sds = {t: round(float(np.std(FALLBACK_SHEET1_SCORES[t], ddof=1)), 2) for t in TEAMS}
-    return False, "Cached Baseline", fallback_sds
-
-NFL_KEY_SCORES = np.array([
-    0, 2, 3, 6, 7, 9, 10, 12, 13, 14, 16, 17, 19, 20, 21,
-    23, 24, 26, 27, 28, 30, 31, 33, 34, 35, 37, 38, 41, 42, 45, 48, 51, 55
-], dtype=float)
-
-def map_score_unbiased(raw_draws, target_mean):
-    clipped = np.maximum(0.0, raw_draws)
-    clip_shift = float(np.mean(clipped)) - target_mean
-    centered = np.maximum(0.0, clipped - clip_shift)
-    idx = np.abs(centered[:, None] - NFL_KEY_SCORES[None, :]).argmin(axis=1)
-    mapped = NFL_KEY_SCORES[idx]
-    disc_shift = float(np.mean(mapped)) - target_mean
-    if abs(disc_shift) > 0.15:
-        recentered = np.maximum(0.0, centered - disc_shift)
-        idx = np.abs(recentered[:, None] - NFL_KEY_SCORES[None, :]).argmin(axis=1)
-        mapped = NFL_KEY_SCORES[idx]
-    return mapped
-
-def prob_to_american(p):
-    if p <= 0.1:
-        return "+99900"
-    if p >= 99.9:
-        return "-99900"
-    if p >= 50.0:
-        odds = -round((p / (100.0 - p)) * 100)
-        return f"{odds}"
-    else:
-        odds = round(((100.0 - p) / p) * 100)
-        return f"+{odds}"
-
-def pct_class(p):
-    if p >= 56.0:
-        return "pct-hot"
-    if p >= 53.5:
-        return "pct-warm"
-    return "pct-cold"
-
-@st.cache_data(ttl=21600, show_spinner=False)
-def load_tr():
+# ==========================================
+# DATA FETCHING (TEAMRANKINGS & LIVE INJURIES)
+# ==========================================
+@st.cache_data(ttl=3600)
+def fetch_teamrankings_data():
     urls = {
         "off": "https://www.teamrankings.com/nfl/stat/points-per-game",
         "def": "https://www.teamrankings.com/nfl/stat/opponent-points-per-game",
         "pace": "https://www.teamrankings.com/nfl/stat/seconds-per-play",
         "rz": "https://www.teamrankings.com/nfl/stat/red-zone-scoring-pct",
-        "to": "https://www.teamrankings.com/nfl/stat/turnover-margin-per-game"
+        "to": "https://www.teamrankings.com/nfl/stat/turnover-margin-per-game",
     }
-    out = {}
-    for k, u in urls.items():
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    stats = {
+        t: {"off": 22.0, "def": 22.0, "pace": 27.5, "rz": 0.565, "to": 0.0, "stdev": 10.5}
+        for t in TEAMS
+    }
+
+    for key, url in urls.items():
         try:
-            df = pd.read_html(StringIO(requests.get(u, headers={"User-Agent": "Mozilla/5.0"}, timeout=10).text))[0]
-            df.columns = [str(c).strip() for c in df.columns]
-            sc = [c for c in df.columns if c.isdigit() and len(c) == 4][0]
-            c = pd.DataFrame({"Team": df["Team"].astype(str).str.strip()})
-            for src, dst in [(sc, "S"), ("Last 3", "L3"), ("Home", "H"), ("Away", "A")]:
-                c[dst] = pd.to_numeric(df[src].astype(str).str.replace("%", "", regex=False), errors="coerce")
-            out[k] = c.set_index("Team")
+            resp = requests.get(url, headers=headers, timeout=8)
+            soup = BeautifulSoup(resp.text, "html.parser")
+            table = soup.find("table")
+            if not table:
+                continue
+            for row in table.find_all("tr")[1:]:
+                cols = [c.get_text(strip=True) for c in row.find_all("td")]
+                if len(cols) >= 3:
+                    team_raw = cols[1]
+                    if team_raw in stats:
+                        val_str = cols[2].replace("%", "").replace("+", "")
+                        try:
+                            val = float(val_str)
+                            if key == "rz":
+                                val = val / 100.0
+                            stats[team_raw][key] = val
+                        except ValueError:
+                            pass
         except Exception:
-            out[k] = None
-    return out
+            pass
 
-def get_metrics(tr, live_sds, away, home):
-    asd = live_sds.get(away, 9.8)
-    hsd = live_sds.get(home, 9.8)
-    ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
-    if tr.get("off") is not None and tr.get("def") is not None:
-        o, d = tr["off"], tr["def"]
-        if away in o.index and home in o.index:
-            ok = True
-            ap = (o.loc[away, "A"] + d.loc[home, "H"]) / 2.0
-            hp = (o.loc[home, "H"] + d.loc[away, "A"]) / 2.0
-    if tr.get("pace") is not None and away in tr["pace"].index and home in tr["pace"].index:
-        p = tr["pace"]
-        pdlt = round(float(((p.loc[away, "S"] + p.loc[home, "S"]) / 2.0) - p["S"].mean()), 2)
-    if tr.get("rz") is not None and tr.get("to") is not None:
-        rz, to = tr["rz"], tr["to"]
-        if away in rz.index and home in rz.index and away in to.index and home in to.index:
-            ra = ((0.565 - rz.loc[away, "S"] / 100.0) * 3.5) + (-to.loc[away, "S"] * 0.75)
-            rh = ((0.565 - rz.loc[home, "S"] / 100.0) * 3.5) + (-to.loc[home, "S"] * 0.75)
-    return ok, round(ap, 1), round(hp, 1), asd, hsd, pdlt, round(ra, 2), round(rh, 2)
+    return stats
 
-# --- CENTERED HERO HEADER ---
-st.markdown("""
-<div class="hero-header">
-    <div class="hero-title">🏈 DEGEN EDGE SIM</div>
-    <p class="hero-sub">10,000-Trial NFL Monte Carlo Betting Engine</p>
-</div>
-""", unsafe_allow_html=True)
 
-t_sim, t_log, t_how = st.tabs([
-    "🏈 Simulate",
-    f"📒 GameLog ({len(st.session_state.gamelog)})",
-    "ℹ️ How It Works"
-])
+@st.cache_data(ttl=900)
+def fetch_nfl_injuries():
+    url = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/injuries"
+    try:
+        resp = requests.get(url, timeout=8)
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception:
+        return {}
 
-with t_sim:
-    with st.spinner("Syncing live TeamRankings & weekly NFL game logs..."):
-        tr = load_tr()
-        sd_live, sd_label, live_sds = load_live_stdevs()
+    injuries_by_team = {}
+    for team_entry in data.get("injuries", []):
+        team_name = team_entry.get("displayName", "")
+        players = []
+        for item in team_entry.get("injuries", []):
+            athlete = item.get("athlete", {})
+            status = item.get("status", "Unknown")
+            details = item.get("details", {})
+            injury_type = details.get("type", "")
+            comment = item.get("shortComment", "")
 
-    with st.container(border=True):
-        st.markdown("##### 1. Matchup & Sportsbook Lines")
+            players.append({
+                "Player": athlete.get("displayName", "Unknown"),
+                "Pos": athlete.get("position", {}).get("abbreviation", "-"),
+                "Status": status,
+                "Injury": injury_type if injury_type else "-",
+                "Note": comment
+            })
+        injuries_by_team[team_name] = players
+    return injuries_by_team
+
+
+def evaluate_injury_auto_suggest(team_injuries: list):
+    """Analyzes live injuries for a team and suggests the matching injury preset."""
+    default_label = "No injuries (0.0) — Full active roster"
+    if not team_injuries:
+        return default_label, "No reported injuries on active report."
+
+    active_flags = [
+        p for p in team_injuries
+        if str(p.get("Status", "")).lower() in ("out", "doubtful", "questionable", "injured reserve")
+    ]
+    if not active_flags:
+        return default_label, "No Out/Doubtful/Questionable designations."
+
+    out_or_doubtful = [
+        p for p in active_flags
+        if str(p.get("Status", "")).lower() in ("out", "doubtful")
+    ]
+    questionable = [
+        p for p in active_flags
+        if str(p.get("Status", "")).lower() == "questionable"
+    ]
+
+    qb_out = [p for p in out_or_doubtful if p.get("Pos") == "QB"]
+    qb_q = [p for p in questionable if p.get("Pos") == "QB"]
+    skill_out = [p for p in out_or_doubtful if p.get("Pos") in ("WR", "RB", "TE")]
+    def_out = [p for p in out_or_doubtful if p.get("Pos") in ("DE", "EDGE", "LB", "CB", "S", "DT")]
+
+    if qb_out:
+        names = ", ".join(p["Player"] for p in qb_out)
+        return (
+            "QB1 Out — Priced In (-1.5) — Line already moved",
+            f"QB Out/Doubtful ({names}) — use -1.5 if baked into line, or -4.5 if late/unpriced."
+        )
+    if qb_q:
+        names = ", ".join(p["Player"] for p in qb_q)
+        return (
+            "QB1 Out — Priced In (-1.5) — Line already moved",
+            f"QB Questionable ({names}) — monitor status; consider -1.5 if limited/out."
+        )
+    if len(out_or_doubtful) >= 3:
+        return (
+            "Multiple Key Starters Out (-3.0) — 3+ starters / OL cluster",
+            f"{len(out_or_doubtful)} players listed Out/Doubtful — review if 3+ starters are missing."
+        )
+    if skill_out:
+        names = ", ".join(f"{p['Player']} ({p['Pos']})" for p in skill_out[:2])
+        return (
+            "Elite WR1 / RB1 Out (-1.5) — Top skill starter out",
+            f"Skill player(s) Out/Doubtful: {names}."
+        )
+    if def_out:
+        names = ", ".join(f"{p['Player']} ({p['Pos']})" for p in def_out[:2])
+        return (
+            "Pass Rusher / CB1 Out (-1.0) — Key defensive starter out",
+            f"Defender(s) Out/Doubtful: {names}."
+        )
+
+    return (
+        default_label,
+        f"{len(questionable)} Questionable player(s) listed — verify pregame actives."
+    )
+
+
+def render_injury_window(away_team: str, home_team: str):
+    injuries_data = fetch_nfl_injuries()
+    away_full = ESPN_TEAM_MAP.get(away_team, away_team)
+    home_full = ESPN_TEAM_MAP.get(home_team, home_team)
+
+    away_list = injuries_data.get(away_full, [])
+    home_list = injuries_data.get(home_full, [])
+
+    away_preset, away_reason = evaluate_injury_auto_suggest(away_list)
+    home_preset, home_reason = evaluate_injury_auto_suggest(home_list)
+
+    with st.expander(f"🏥 Live Injury Report & Auto-Suggest: {away_team} @ {home_team}", expanded=True):
+        if not injuries_data:
+            st.caption("Unable to reach live ESPN injury feed right now.")
+            return away_preset, home_preset
+
         c1, c2 = st.columns(2)
-        away_t = c1.selectbox("✈️ Away Team", TEAMS, index=15)
-        home_t = c2.selectbox("🏟️ Home Team", TEAMS, index=18)
+        for col, label, team_name, team_injuries, preset, reason in [
+            (c1, "Away", away_team, away_list, away_preset, away_reason),
+            (c2, "Home", home_team, home_list, home_preset, home_reason),
+        ]:
+            with col:
+                st.markdown(f"**{label}: {team_name}**")
+                short_preset = preset.split(" — ")[0] if " — " in preset else preset
+                if not preset.startswith("No injuries"):
+                    st.info(f"💡 **Suggested:** `{short_preset}` — {reason}")
+                else:
+                    st.caption(f"✅ **Suggested:** `{short_preset}` — {reason}")
 
-        c3, c4 = st.columns(2)
-        h_sprd = c3.number_input("Home Spread (- Fav / + Dog)", value=-3.0, step=0.5, format="%.1f")
-        ou_tot = c4.number_input("Game O/U Total", value=47.5, step=0.5, format="%.1f")
+                if not team_injuries:
+                    st.caption("No reported injuries.")
+                else:
+                    df = pd.DataFrame(team_injuries)[["Player", "Pos", "Status", "Injury"]]
+                    st.dataframe(df, use_container_width=True, hide_index=True)
 
-        a_sprd = -h_sprd
+    return away_preset, home_preset
 
-        # Live Spread Confirmation Badge
-        if h_sprd < 0:
-            line_desc = f"📌 Active Line: <b>{home_t} {h_sprd:+.1f}</b> (Home Favorite) &nbsp;|&nbsp; <b>{away_t} {a_sprd:+.1f}</b> (Away Underdog)"
-        elif h_sprd > 0:
-            line_desc = f"📌 Active Line: <b>{away_t} {a_sprd:+.1f}</b> (Away Favorite) &nbsp;|&nbsp; <b>{home_t} {h_sprd:+.1f}</b> (Home Underdog)"
-        else:
-            line_desc = f"📌 Active Line: <b>Pick'em (0.0)</b> — {away_t} @ {home_t}"
-        st.markdown(f'<div class="spread-confirm">{line_desc}</div>', unsafe_allow_html=True)
 
-        a_veg = (ou_tot / 2.0) - (a_sprd / 2.0)
-        h_veg = (ou_tot / 2.0) - (h_sprd / 2.0)
-        ok, a_pwr, h_pwr, a_sd, h_sd, pace_d, reg_a, reg_h = get_metrics(tr, live_sds, away_t, home_t)
-        if not ok:
-            a_pwr, h_pwr = a_veg, h_veg
+# ==========================================
+# MONTE CARLO ENGINE
+# ==========================================
+def snap_to_key_number(scores: np.ndarray) -> np.ndarray:
+    diffs = np.abs(scores[:, None] - KEY_NUMBERS[None, :])
+    nearest_idx = np.argmin(diffs, axis=1)
+    snapped = KEY_NUMBERS[nearest_idx]
+    return np.where(diffs[np.arange(len(scores)), nearest_idx] <= 1.15, snapped, np.round(scores))
 
-        # Read-Only Selected Team Power Rating & Std Dev Cards
-        st.markdown(f"""
-        <div class="team-snap-grid">
-            <div class="team-snap-card">
-                <div class="team-snap-hdr">
-                    <span class="team-snap-name">✈️ {away_t}</span>
-                    <span class="team-snap-tag">Away</span>
-                </div>
-                <div class="team-snap-metrics">
-                    <div>
-                        <div class="ts-m-lbl">Vegas Imp</div>
-                        <div class="ts-m-val">{a_veg:.1f}</div>
-                    </div>
-                    <div>
-                        <div class="ts-m-lbl">Power Rtg</div>
-                        <div class="ts-m-val" style="color:#38bdf8;">{a_pwr:.1f}</div>
-                    </div>
-                    <div>
-                        <div class="ts-m-lbl">Std Dev</div>
-                        <div class="ts-m-val" style="color:#e2e8f0;">±{a_sd:.2f}</div>
-                    </div>
-                </div>
-            </div>
-            <div class="team-snap-card">
-                <div class="team-snap-hdr">
-                    <span class="team-snap-name">🏟️ {home_t}</span>
-                    <span class="team-snap-tag team-snap-tag-home">Home</span>
-                </div>
-                <div class="team-snap-metrics">
-                    <div>
-                        <div class="ts-m-lbl">Vegas Imp</div>
-                        <div class="ts-m-val">{h_veg:.1f}</div>
-                    </div>
-                    <div>
-                        <div class="ts-m-lbl">Power Rtg</div>
-                        <div class="ts-m-val" style="color:#10b981;">{h_pwr:.1f}</div>
-                    </div>
-                    <div>
-                        <div class="ts-m-lbl">Std Dev</div>
-                        <div class="ts-m-val" style="color:#e2e8f0;">±{h_sd:.2f}</div>
-                    </div>
-                </div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
 
-        if ok:
-            st.markdown(
-                f'<div class="status-pill status-live">🟢 LIVE DATA LOCKED • {sd_label} &amp; TeamRankings Venue Splits</div>',
-                unsafe_allow_html=True
+def run_simulation(
+    away_stats, home_stats, away_spread, total_line,
+    vegas_weight, weather_adj, corr, away_inj_adj, home_inj_adj,
+    away_backup_var, home_backup_var, n_sims=10000
+):
+    home_spread = -away_spread
+
+    # Vegas Implied Totals
+    vegas_away = (total_line / 2.0) - (away_spread / 2.0)
+    vegas_home = (total_line / 2.0) - (home_spread / 2.0)
+
+    # Power Rating Projections
+    pwr_away = (away_stats["off"] + home_stats["def"]) / 2.0
+    pwr_home = ((home_stats["off"] + away_stats["def"]) / 2.0) + 1.5  # HFA
+
+    # Situational Pace, Red Zone & Turnover Regression
+    avg_pace = (away_stats["pace"] + home_stats["pace"]) / 2.0
+    pace_factor = 27.5 / max(avg_pace, 22.0)
+
+    away_rz_to = ((0.565 - away_stats["rz"]) * 3.5) + ((-away_stats["to"]) * 0.75)
+    home_rz_to = ((0.565 - home_stats["rz"]) * 3.5) + ((-home_stats["to"]) * 0.75)
+
+    # Blended Mean Scores
+    mean_away = (
+        (vegas_weight * vegas_away)
+        + ((1.0 - vegas_weight) * pwr_away * pace_factor)
+        + away_rz_to
+        + (weather_adj / 2.0)
+        + away_inj_adj
+    )
+    mean_home = (
+        (vegas_weight * vegas_home)
+        + ((1.0 - vegas_weight) * pwr_home * pace_factor)
+        + home_rz_to
+        + (weather_adj / 2.0)
+        + home_inj_adj
+    )
+
+    std_away = away_stats["stdev"] * (1.15 if away_backup_var else 1.0)
+    std_home = home_stats["stdev"] * (1.15 if home_backup_var else 1.0)
+
+    # Correlated Normal Draws
+    cov = np.array([
+        [std_away ** 2, corr * std_away * std_home],
+        [corr * std_away * std_home, std_home ** 2]
+    ])
+    rng = np.random.default_rng()
+    draws = rng.multivariate_normal([mean_away, mean_home], cov, size=n_sims)
+
+    away_scores = snap_to_key_number(np.clip(draws[:, 0], 0, 70))
+    home_scores = snap_to_key_number(np.clip(draws[:, 1], 0, 70))
+
+    margins = home_scores - away_scores  # Positive = Home wins by X
+    totals = away_scores + home_scores
+
+    # Spread Cover Probabilities (Home Spread = -away_spread)
+    home_cover = np.mean((margins + home_spread) > 0) * 100
+    away_cover = np.mean((-margins + away_spread) > 0) * 100
+
+    # Total Probabilities
+    over_prob = np.mean(totals > total_line) * 100
+    under_prob = np.mean(totals < total_line) * 100
+
+    # Moneyline Win % (splitting ties)
+    ties = np.mean(margins == 0) * 100
+    home_ml = (np.mean(margins > 0) * 100) + (ties / 2.0)
+    away_ml = (np.mean(margins < 0) * 100) + (ties / 2.0)
+
+    return {
+        "proj_away": float(np.mean(away_scores)),
+        "proj_home": float(np.mean(home_scores)),
+        "proj_total": float(np.mean(totals)),
+        "proj_margin": float(np.mean(margins)),
+        "away_cover": float(away_cover),
+        "home_cover": float(home_cover),
+        "over_prob": float(over_prob),
+        "under_prob": float(under_prob),
+        "away_ml": float(away_ml),
+        "home_ml": float(home_ml),
+        "away_scores": away_scores,
+        "home_scores": home_scores,
+    }
+
+
+def prob_to_american_odds(prob_pct: float) -> str:
+    p = np.clip(prob_pct / 100.0, 0.01, 0.99)
+    if p >= 0.5:
+        odds = -round((p / (1.0 - p)) * 100)
+        return f"{odds}"
+    else:
+        odds = round(((1.0 - p) / p) * 100)
+        return f"+{odds}"
+
+
+def get_confidence_tier(prob_pct: float) -> str:
+    if prob_pct >= 56.0:
+        return "Tier 1 (56%+)"
+    elif prob_pct >= 53.5:
+        return "Tier 2 (53.5–55.9%)"
+    return "Tier 3 (<53.5%)"
+
+
+# ==========================================
+# SESSION STATE FOR GAMELOG
+# ==========================================
+if "game_log" not in st.session_state:
+    st.session_state.game_log = pd.DataFrame(columns=[
+        "Date", "Matchup", "Spread", "Total", "Proj Score",
+        "Top Pick", "Win %", "Confidence Tier", "Actual Score", "Result"
+    ])
+
+# ==========================================
+# APP HEADER & TABS
+# ==========================================
+st.title("🏈 Degen Edge Sim")
+st.caption("10,000-Trial NFL Monte Carlo Simulator • Live TeamRankings & ESPN Injury Feed")
+
+team_stats = fetch_teamrankings_data()
+
+tab_sim, tab_log, tab_info = st.tabs(["🎲 Simulate", "📒 GameLog", "ℹ️ How It Works"])
+
+with tab_sim:
+    # Team Selectors
+    col_a, col_h = st.columns(2)
+    with col_a:
+        away_team = st.selectbox("✈️ Away Team", TEAMS, index=TEAMS.index("Kansas City"))
+        a_st = team_stats[away_team]
+        st.caption(f"Off: **{a_st['off']:.1f}** | Def: **{a_st['def']:.1f}** | StDev: **{a_st['stdev']:.1f}**")
+    with col_h:
+        home_team = st.selectbox("🏠 Home Team", TEAMS, index=TEAMS.index("Buffalo"))
+        h_st = team_stats[home_team]
+        st.caption(f"Off: **{h_st['off']:.1f}** | Def: **{h_st['def']:.1f}** | StDev: **{h_st['stdev']:.1f}**")
+
+    # Live Injury Window + Auto-Suggest
+    suggested_away_inj, suggested_home_inj = render_injury_window(away_team, home_team)
+
+    # Centered Market Lines
+    st.markdown("---")
+    m1, m2 = st.columns(2)
+    with m1:
+        away_spread = st.number_input(
+            f"{away_team} Spread (e.g. -3.5 or +3.5)",
+            min_value=-30.0, max_value=30.0, value=2.5, step=0.5
+        )
+    with m2:
+        total_line = st.number_input(
+            "Over / Under Total",
+            min_value=25.0, max_value=75.0, value=48.5, step=0.5
+        )
+
+    # Situational & Injury Controls with Compact In-Dropdown Usage Cues
+    with st.expander("⚙️ Matchup, Weather & Injury Adjustments", expanded=True):
+        c_w, c_s = st.columns(2)
+        with c_w:
+            weather_label = st.selectbox(
+                "Weather / Wind",
+                list(WEATHER_OPTIONS.keys()),
+                help="Adjusts expected scoring based on wind speed and precipitation."
             )
-        else:
-            st.markdown(
-                f'<div class="status-pill status-offline">🟡 OFFLINE FALLBACK • {sd_label} &amp; Vegas Implied Totals</div>',
-                unsafe_allow_html=True
+        with c_s:
+            script_label = st.selectbox(
+                "Game Script Correlation",
+                list(SCRIPT_OPTIONS.keys()),
+                help="Controls how closely Away and Home scores move together across 10,000 trials."
             )
 
-    with st.expander("🌦️ Situational Adjustments (Weather, Game Script, Injuries)"):
-        w1, w2 = st.columns(2)
-        w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12-15 mph Breeze (-1.0)", -2.5: "16-20 mph Windy (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
-        s_map = {0.20: "Normal Game Play (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout 10+ (-0.25)"}
-        i_opts = [
-            ("No injuries (0.0)", 0.0),
-            ("QB1 Out — Priced In (-1.5)", -1.5),
-            ("QB1 Out (Not Priced In) (-4.5)", -4.5),
-            ("Elite WR1 / RB1 Out (-1.5)", -1.5),
-            ("Multiple Key Starters Out (-3.0)", -3.0),
-            ("Pass Rusher / CB1 Out (-1.0)", -1.0),
-        ]
-        wind = w1.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x])
-        corr = w2.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x])
+        inj_keys = list(INJURY_OPTIONS.keys())
         i1, i2 = st.columns(2)
-        a_inj = i1.selectbox(f"{away_t} Injury", i_opts, format_func=lambda x: x[0])[1]
-        h_inj = i2.selectbox(f"{home_t} Injury", i_opts, format_func=lambda x: x[0])[1]
-        qb_var = st.checkbox("Backup QB Volatility (+1.5 Std Dev)", False)
+        with i1:
+            away_inj_label = st.selectbox(
+                f"{away_team} Injury Adj",
+                inj_keys,
+                index=inj_keys.index(suggested_away_inj) if suggested_away_inj in inj_keys else 0,
+                key=f"inj_away_{away_team}",
+                help="Auto-suggested from ESPN live report; override anytime if a scratch isn't priced into the spread."
+            )
+            away_backup_var = st.checkbox(
+                f"{away_team} Backup QB Volatility (+15% StDev)",
+                value=False,
+                help="Widens score variance by 15% when an unproven backup QB starts."
+            )
+        with i2:
+            home_inj_label = st.selectbox(
+                f"{home_team} Injury Adj",
+                inj_keys,
+                index=inj_keys.index(suggested_home_inj) if suggested_home_inj in inj_keys else 0,
+                key=f"inj_home_{home_team}",
+                help="Auto-suggested from ESPN live report; override anytime if a scratch isn't priced into the spread."
+            )
+            home_backup_var = st.checkbox(
+                f"{home_team} Backup QB Volatility (+15% StDev)",
+                value=False,
+                help="Widens score variance by 15% when an unproven backup QB starts."
+            )
 
-    b1, b2 = st.columns([3, 1])
-    run_btn = b1.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True)
-    if b2.button("🔄 Reset", use_container_width=True):
-        st.session_state.res = None
-        st.rerun()
+        vegas_weight = st.slider(
+            "Market vs. Power Rating Weight (% Vegas)",
+            0.50, 1.00, 0.85, 0.05,
+            help="Default 0.85 blends 85% Vegas implied score with 15% TeamRankings power rating."
+        )
 
-    if run_btn:
-        vw = 0.85
-        rng = np.random.default_rng()
-        am = max(3.0, vw * a_veg + (1 - vw) * a_pwr - pace_d * 0.225 + wind / 2.0 + reg_a + a_inj)
-        hm = max(3.0, vw * h_veg + (1 - vw) * h_pwr - pace_d * 0.225 + wind / 2.0 + reg_h + h_inj)
-        sdb = 1.5 if qb_var else 0.0
-
-        z1, z2 = rng.standard_normal(10000), rng.standard_normal(10000)
-        raw_a = am + (corr * z1 + np.sqrt(max(0.0, 1 - corr**2)) * z2) * (a_sd + sdb)
-        raw_h = hm + z1 * (h_sd + sdb)
-
-        sa = map_score_unbiased(raw_a, am)
-        sh = map_score_unbiased(raw_h, hm)
-
-        mg, tot = sh - sa, sa + sh
-        hc, ac = np.sum((mg + h_sprd) > 0), np.sum((mg + h_sprd) < 0)
-        ov, un = np.sum(tot > ou_tot), np.sum(tot < ou_tot)
-
-        reg_aw = float(np.sum(sa > sh))
-        reg_hw = float(np.sum(sh > sa))
-        ties = int(np.sum(sa == sh))
-
-        ot_home_share = float(np.clip(0.515 + (hm - am) * 0.015, 0.35, 0.68))
-        ot_decided = ties * 0.95
-        adj_hw = reg_hw + ot_decided * ot_home_share
-        adj_aw = reg_aw + ot_decided * (1.0 - ot_home_share)
-        decided_total = max(1.0, adj_aw + adj_hw)
-
-        aw_p = adj_aw / decided_total * 100.0
-        hw_p = adj_hw / decided_total * 100.0
-        a_ml = prob_to_american(aw_p)
-        h_ml = prob_to_american(hw_p)
-
-        h_cov = hc / max(1, hc + ac) * 100.0
-        a_cov = ac / max(1, hc + ac) * 100.0
-        ov_p = ov / max(1, ov + un) * 100.0
-        un_p = un / max(1, ov + un) * 100.0
-        pa, ph = float(np.mean(sa)), float(np.mean(sh))
-
-        bets = {f"{away_t} {a_sprd:+.1f}": a_cov, f"{home_t} {h_sprd:+.1f}": h_cov, f"Over {ou_tot}": ov_p, f"Under {ou_tot}": un_p}
-        bb = max(bets, key=bets.get)
-        bp = bets[bb]
-        if bp >= 56.0:
-            tr_lbl, tr_cls, bd_cls = "Tier 1 • Strong Play (56.0%+)", "tier-1", "badge-1"
-        elif bp >= 53.5:
-            tr_lbl, tr_cls, bd_cls = "Tier 2 • Actionable Lean (53.5–55.9%)", "tier-2", "badge-2"
-        else:
-            tr_lbl, tr_cls, bd_cls = "Tier 3 • Pass (<53.5%)", "tier-3", "badge-3"
-
-        st.session_state.res = {
-            "at": away_t, "ht": home_t, "as": a_sprd, "hs": h_sprd, "ou": ou_tot,
-            "pa": pa, "ph": ph, "ps": pa - ph, "pt": pa + ph,
-            "aw": aw_p, "hw": hw_p, "aml": a_ml, "hml": h_ml,
-            "ties": ties, "ot_h": ot_home_share * 100.0,
-            "ac": a_cov, "hc": h_cov, "ov": ov_p, "un": un_p,
-            "bets": bets, "bb": bb, "bp": bp, "tr": tr_lbl, "tr_cls": tr_cls, "bd_cls": bd_cls,
-            "ap": a_pwr, "hp": h_pwr, "av": a_veg, "hv": h_veg,
-            "asd": a_sd, "hsd": h_sd,
-            "w": wind, "ai": a_inj, "hi": h_inj
+    # Run Simulation Button
+    if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True):
+        res = run_simulation(
+            away_stats=a_st,
+            home_stats=h_st,
+            away_spread=away_spread,
+            total_line=total_line,
+            vegas_weight=vegas_weight,
+            weather_adj=WEATHER_OPTIONS[weather_label],
+            corr=SCRIPT_OPTIONS[script_label],
+            away_inj_adj=INJURY_OPTIONS[away_inj_label],
+            home_inj_adj=INJURY_OPTIONS[home_inj_label],
+            away_backup_var=away_backup_var,
+            home_backup_var=home_backup_var,
+        )
+        st.session_state.last_sim = res
+        st.session_state.last_meta = {
+            "away": away_team, "home": home_team,
+            "away_spread": away_spread, "total_line": total_line
         }
 
-    if st.session_state.res:
-        r = st.session_state.res
+    # Display Results
+    if "last_sim" in st.session_state:
+        res = st.session_state.last_sim
+        meta = st.session_state.last_meta
+        home_spread = -meta["away_spread"]
 
-        # --- HERO PICK BANNER ---
-        st.markdown(f"""
-        <div class="pick-banner {r['tr_cls']}">
-            <span class="tier-badge {r['bd_cls']}">{r['tr']}</span>
-            <div class="pick-title">🎯 {r['bb']} &nbsp;({r['bp']:.1f}%)</div>
-            <p class="pick-sub">Break-Even (-110): 52.4% &nbsp;•&nbsp; Tier 2: 53.5% &nbsp;•&nbsp; Tier 1: 56.0%</p>
-        </div>
-        """, unsafe_allow_html=True)
-
-        # --- 3 CORE PROJECTION CARDS ---
-        st.markdown(f"""
-        <div class="stat-grid">
-            <div class="stat-box">
-                <div class="stat-lbl">Projected Score</div>
-                <div class="stat-val">{r['pa']:.1f} – {r['ph']:.1f}</div>
-                <div class="stat-delta">{r['at'][:3].upper()} @ {r['ht'][:3].upper()}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-lbl">Model Line</div>
-                <div class="stat-val">{r['ps']:+.1f}</div>
-                <div class="stat-delta">{r['ps'] - r['hs']:+.1f} pt edge vs {r['hs']:+.1f}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-lbl">Model Total</div>
-                <div class="stat-val">{r['pt']:.1f}</div>
-                <div class="stat-delta">{r['pt'] - r['ou']:+.1f} pt edge vs {r['ou']}</div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-
-        # --- MONEYLINE HIT PERCENTAGE & FAIR ODDS CARD ---
-        st.markdown(f"""
-        <div class="mkt-card" style="margin-bottom: 12px;">
-            <div class="mkt-hdr">💰 Moneyline Hit % &amp; Fair Odds (OT-Weighted)</div>
-            <div class="mkt-row">
-                <span><b>{r['at']}</b> (Away)</span>
-                <span><span class="mkt-pct" style="color:#38bdf8;">{r['aw']:.1f}%</span> &nbsp;•&nbsp; Fair ML: <b>{r['aml']}</b></span>
-            </div>
-            <div class="mkt-row">
-                <span><b>{r['ht']}</b> (Home)</span>
-                <span><span class="mkt-pct" style="color:#10b981;">{r['hw']:.1f}%</span> &nbsp;•&nbsp; Fair ML: <b>{r['hml']}</b></span>
-            </div>
-            <div class="ml-bar-wrap">
-                <div class="ml-bar-away" style="width:{r['aw']:.1f}%;"></div>
-                <div class="ml-bar-home" style="width:{r['hw']:.1f}%;"></div>
-            </div>
-            <div style="font-size:0.75rem; color:#94a3b8;">Includes OT tie-breaker weighting ({r['ties']} reg ties • {r['ht']} OT win share: {r['ot_h']:.1f}%)</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-        # --- SIDE-BY-SIDE SPREAD & TOTAL CARDS ---
-        g1, g2 = st.columns(2)
-        with g1:
+        st.markdown("### 📊 Simulation Results")
+        r1, r2, r3 = st.columns(3)
+        with r1:
             st.markdown(f"""
-            <div class="mkt-card">
-                <div class="mkt-hdr">🛡️ Spread Cover %</div>
-                <div class="mkt-row">
-                    <span>{r['at']} ({r['as']:+.1f})</span>
-                    <span class="mkt-pct {pct_class(r['ac'])}">{r['ac']:.1f}%</span>
-                </div>
-                <div class="mkt-row">
-                    <span>{r['ht']} ({r['hs']:+.1f})</span>
-                    <span class="mkt-pct {pct_class(r['hc'])}">{r['hc']:.1f}%</span>
-                </div>
+            <div class="metric-card">
+                <div class="metric-title">Projected Score</div>
+                <div class="metric-value">{meta['away']} {res['proj_away']:.1f} — {meta['home']} {res['proj_home']:.1f}</div>
             </div>
             """, unsafe_allow_html=True)
-        with g2:
+        with r2:
             st.markdown(f"""
-            <div class="mkt-card">
-                <div class="mkt-hdr">🔥 Game Total %</div>
-                <div class="mkt-row">
-                    <span>Over {r['ou']}</span>
-                    <span class="mkt-pct {pct_class(r['ov'])}">{r['ov']:.1f}%</span>
-                </div>
-                <div class="mkt-row">
-                    <span>Under {r['ou']}</span>
-                    <span class="mkt-pct {pct_class(r['un'])}">{r['un']:.1f}%</span>
-                </div>
+            <div class="metric-card">
+                <div class="metric-title">Spread Cover %</div>
+                <div class="metric-value">{meta['away']} ({meta['away_spread']:+.1f}): {res['away_cover']:.1f}%<br>
+                {meta['home']} ({home_spread:+.1f}): {res['home_cover']:.1f}%</div>
+            </div>
+            """, unsafe_allow_html=True)
+        with r3:
+            st.markdown(f"""
+            <div class="metric-card">
+                <div class="metric-title">Total ({meta['total_line']})</div>
+                <div class="metric-value">Over: {res['over_prob']:.1f}%<br>Under: {res['under_prob']:.1f}%</div>
             </div>
             """, unsafe_allow_html=True)
 
-        st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+        # Moneyline & Fair Odds
+        ml1, ml2 = st.columns(2)
+        with ml1:
+            st.info(f"**{meta['away']} ML:** {res['away_ml']:.1f}% (Fair Odds: **{prob_to_american_odds(res['away_ml'])}**)")
+        with ml2:
+            st.info(f"**{meta['home']} ML:** {res['home_ml']:.1f}% (Fair Odds: **{prob_to_american_odds(res['home_ml'])}**)")
 
-        with st.container(border=True):
-            st.markdown("##### 📊 All 4 Market Hit Probabilities (%)")
-            st.bar_chart(pd.DataFrame({"Hit %": list(r["bets"].values())}, index=list(r["bets"].keys())), height=195)
+        # Best Edge & Why This Pick Summary
+        candidates = [
+            (f"{meta['away']} {meta['away_spread']:+.1f}", res["away_cover"]),
+            (f"{meta['home']} {home_spread:+.1f}", res["home_cover"]),
+            (f"Over {meta['total_line']}", res["over_prob"]),
+            (f"Under {meta['total_line']}", res["under_prob"]),
+        ]
+        best_pick, best_prob = max(candidates, key=lambda x: x[1])
+        tier = get_confidence_tier(best_prob)
+        edge_vs_be = best_prob - 52.4
 
-            reasons = [
-                f"Power Ratings project {r['at']} {r['ap']:.1f} (±{r['asd']:.2f} SD) vs {r['ht']} {r['hp']:.1f} (±{r['hsd']:.2f} SD) — Vegas implied: {r['av']:.1f} / {r['hv']:.1f}"
-            ]
-            if r["w"] < 0:
-                reasons.append(f"Weather penalty applied ({r['w']:+.1f} pts)")
-            if r["ai"] != 0 or r["hi"] != 0:
-                reasons.append(f"Injury impact factored ({r['at']} {r['ai']:+.1f}, {r['ht']} {r['hi']:+.1f})")
-            st.info("💡 **Why This Pick?**\n\n" + "\n\n".join(f"• {x}" for x in reasons))
-
-            if st.button("📝 Save Pick to GameLog", type="primary", use_container_width=True):
-                row = pd.DataFrame([{
-                    "Date": datetime.now().strftime("%m/%d %H:%M"),
-                    "Matchup": f"{r['at']} @ {r['ht']}",
-                    "Vegas Line": r["hs"],
-                    "Model Line": round(r["ps"], 1),
-                    "Edge": round(r["ps"] - r["hs"], 1),
-                    "O/U": r["ou"],
-                    "Model Tot": round(r["pt"], 1),
-                    "Tot Edge": round(r["pt"] - r["ou"], 1),
-                    "Away ML %": round(r["aw"], 1),
-                    "Home ML %": round(r["hw"], 1),
-                    "Fair ML": f"{r['aml']} / {r['hml']}",
-                    "Best Play": r["bb"],
-                    "Tier": r["tr"],
-                    "Hit %": round(r["bp"], 1)
-                }])
-                st.session_state.gamelog = pd.concat([st.session_state.gamelog, row], ignore_index=True)
-                st.toast("Saved to GameLog!", icon="✅")
-
-with t_log:
-    st.subheader("📒 Saved Picks & Edges")
-    if len(st.session_state.gamelog) > 0:
-        st.dataframe(st.session_state.gamelog, use_container_width=True, hide_index=True)
-        st.download_button(
-            "⬇️ Download GameLog CSV",
-            st.session_state.gamelog.to_csv(index=False).encode("utf-8"),
-            f"degen_edge_{datetime.now().strftime('%Y%m%d')}.csv",
-            "text/csv",
-            type="primary",
-            use_container_width=True
+        st.markdown("#### 🧠 Why This Pick?")
+        st.write(
+            f"- **Top Model Play:** **{best_pick}** at **{best_prob:.1f}%** ({tier})
+"
+            f"- **Edge vs. -110 Break-Even (52.4%):** **{edge_vs_be:+.1f}%**
+"
+            f"- **Projected Total vs. Market:** **{res['proj_total']:.1f}** vs. **{meta['total_line']}** "
+            f"({res['proj_total'] - meta['total_line']:+.1f} pts)"
         )
-    else:
-        st.info("No picks saved yet. Run a simulation on the Simulate tab and tap **Save Pick to GameLog**.")
 
-with t_how:
-    st.subheader("ℹ️ How It Works")
-    with st.container(border=True):
-        st.markdown("##### 1. Matchup & Sportsbook Lines")
-        st.write("Select the Away and Home teams, then enter the sportsbook's Home Spread (`-` for Home Favorite, `+` for Home Underdog) and Game O/U Total. The team cards automatically lock in each team's live **Vegas Implied Total**, **Power Rating**, and **Standard Deviation** (read-only so simulations always use verified data).")
-    with st.container(border=True):
-        st.markdown("##### 2. Auto-Updating Weekly Power & Volatility Engine")
-        st.write("• **Live Power & Pace Sync:** Automatically blends 85% Vegas market efficiency with 15% live TeamRankings venue-split offense/defense power rankings, pace, and red-zone/turnover regression.")
-        st.write("• **Auto-Updating Weekly Standard Deviation:** Automatically pulls every completed game score from Week 1 through the Playoffs in the background to compute each team's live `STDEV.S` scoring volatility—zero manual code edits needed.")
-        st.write("• **Mean-Preserving NFL Key Numbers:** Maps all 10,000 simulated outcomes onto realistic NFL football scores (3, 7, 10, 14, 17, 20, 24, 27...) using nearest-neighbor calibration so totals never suffer from upward rounding bias.")
-    with st.container(border=True):
-        st.markdown("##### 3. OT-Weighted Moneyline & Confidence Tiers")
-        st.write("• **OT-Weighted Moneyline Hit %:** Resolves regulation ties using NFL overtime rules (~95% decided in OT, weighted by team strength and home-field edge) to produce accurate straight-up win probabilities and fair no-vig odds.")
-        st.write("• **Confidence Tiers:** **Tier 1 (56.0%+)** Strong edge • **Tier 2 (53.5–55.9%)** Actionable lean above 52.4% (-110) break-even • **Tier 3 (<53.5%)** Pass.")
+        # Probability Bar Chart vs Break-Even & Tier 1 Thresholds
+        chart_df = pd.DataFrame({
+            "Market": [c[0] for c in candidates],
+            "Win %": [c[1] for c in candidates],
+        }).set_index("Market")
+        st.bar_chart(chart_df)
+        st.caption("Reference thresholds: **52.4%** = -110 Break-Even | **53.5%** = Tier 2 | **56.0%+** = Tier 1")
+
+        # Log Game Button
+        if st.button("➕ Log Pick to GameLog", use_container_width=True):
+            new_row = pd.DataFrame([{
+                "Date": datetime.now().strftime("%Y-%m-%d"),
+                "Matchup": f"{meta['away']} @ {meta['home']}",
+                "Spread": f"{meta['home']} {home_spread:+.1f}",
+                "Total": meta["total_line"],
+                "Proj Score": f"{res['proj_away']:.1f}-{res['proj_home']:.1f}",
+                "Top Pick": best_pick,
+                "Win %": round(best_prob, 1),
+                "Confidence Tier": tier,
+                "Actual Score": "",
+                "Result": "PENDING"
+            }])
+            st.session_state.game_log = pd.concat([st.session_state.game_log, new_row], ignore_index=True)
+            st.success(f"Logged **{best_pick}** ({tier}) to GameLog!")
+
+with tab_log:
+    st.subheader("📒 Simulation GameLog")
+    edited_df = st.data_editor(
+        st.session_state.game_log,
+        num_rows="dynamic",
+        use_container_width=True,
+        key="gamelog_editor"
+    )
+    st.session_state.game_log = edited_df
+
+    csv_data = edited_df.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label="⬇️ Download GameLog CSV",
+        data=csv_data,
+        file_name=f"degen_edge_gamelog_{datetime.now().strftime('%Y%m%d')}.csv",
+        mime="text/csv",
+        use_container_width=True
+    )
+
+with tab_info:
+    st.subheader("ℹ️ How Degen Edge Sim Works")
+    st.markdown("""
+    - **85/15 Market & Power Blend:** Combines Vegas implied team totals with TeamRankings offensive/defensive efficiency, pace (seconds per play), red-zone TD regression, and turnover margin regression.
+    - **Live Injury Window & Auto-Suggest:** Pulls live ESPN NFL injury designations for the selected Away and Home teams and automatically pre-selects the matching injury point adjustment (`0.0` to `-4.5`).
+    - **10,000 Correlated Trials:** Simulates correlated score distributions (`Normal`, `Shootout`, `Run Heavy`, or `Blowout`) and snaps scores within 1.15 points of NFL key numbers (`3, 7, 10, 14, 17, 20, 24, 27...`).
+    - **Confidence Tiers:**
+        - **Tier 1 (56.0%+):** Highest conviction edge (+3.6% over -110 break-even).
+        - **Tier 2 (53.5%–55.9%):** Solid value edge.
+        - **Tier 3 (<53.5%):** Pass / lean only.
+    """)
