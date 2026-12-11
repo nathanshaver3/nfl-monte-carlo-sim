@@ -630,11 +630,158 @@ def get_metrics(tr, away, home, ou_tot):
 
     return ok, round(ap, 1), round(hp, 1), asd, hsd, pdlt, round(ra, 2), round(rh, 2)
 
-st.session_state.setdefault("gamelog", pd.DataFrame(columns=[
-    "Date", "Matchup", "Home Spread", "Sim Spread", "Spread Edge",
-    "Vegas Total", "Sim Total", "Total Edge", "Away Win %", "Home Win %",
-    "Away Cover %", "Home Cover %", "Over %", "Under %", "Best Play", "Tier", "Hit %"
-]))
+# ===================== GAMELOG ENGINE (v24) =====================
+LOG_COLS = [
+    "ID", "Game Date", "Matchup", "Away", "Home", "Favorite", "Home Spread", "Vegas Total",
+    "Sim Away Score", "Sim Home Score", "Sim Spread", "Sim Total",
+    "Away Win %", "Home Win %", "ML Pick", "ML Fair Odds",
+    "Away Cover %", "Home Cover %", "Over %", "Under %",
+    "Spread Side", "Spread Pick", "Spread Pick %", "Spread Tier",
+    "Total Side", "Total Pick", "Total Pick %", "Total Tier",
+    "Best Play", "Best Tier",
+    "Final Away", "Final Home", "ML Result", "Spread Result", "Total Result",
+    "Status", "Logged At"
+]
+
+def _tier_of(p):
+    return 1 if p >= 56.0 else (2 if p >= 53.5 else 3)
+
+def build_log_row(r, game_date):
+    hs, a_s = r["hs"], r["as"]
+    if hs < 0:
+        fav = f"{r['ht']} {hs:+.1f}"
+    elif hs > 0:
+        fav = f"{r['at']} {a_s:+.1f}"
+    else:
+        fav = "Pick'em"
+    sp_side = "Away" if r["ac"] >= r["hc"] else "Home"
+    sp_pick = f"{r['at']} {a_s:+.1f}" if sp_side == "Away" else f"{r['ht']} {hs:+.1f}"
+    sp_pct = max(r["ac"], r["hc"])
+    tt_side = "Over" if r["ov"] >= r["un"] else "Under"
+    tt_pick = f"{tt_side} {r['ou']}"
+    tt_pct = max(r["ov"], r["un"])
+    ml_pick = r["at"] if r["aw"] >= r["hw"] else r["ht"]
+    ml_odds = r["aml"] if r["aw"] >= r["hw"] else r["hml"]
+    return {
+        "ID": f"{game_date}|{r['at']}@{r['ht']}",
+        "Game Date": game_date,
+        "Matchup": f"{r['at']} @ {r['ht']}",
+        "Away": r["at"], "Home": r["ht"], "Favorite": fav,
+        "Home Spread": r["hs"], "Vegas Total": r["ou"],
+        "Sim Away Score": round(r["pa"], 1), "Sim Home Score": round(r["ph"], 1),
+        "Sim Spread": round(r["ps"], 1), "Sim Total": round(r["pt"], 1),
+        "Away Win %": round(r["aw"], 1), "Home Win %": round(r["hw"], 1),
+        "ML Pick": ml_pick, "ML Fair Odds": ml_odds,
+        "Away Cover %": round(r["ac"], 1), "Home Cover %": round(r["hc"], 1),
+        "Over %": round(r["ov"], 1), "Under %": round(r["un"], 1),
+        "Spread Side": sp_side, "Spread Pick": sp_pick, "Spread Pick %": round(sp_pct, 1), "Spread Tier": _tier_of(sp_pct),
+        "Total Side": tt_side, "Total Pick": tt_pick, "Total Pick %": round(tt_pct, 1), "Total Tier": _tier_of(tt_pct),
+        "Best Play": r["bb"], "Best Tier": r["tier_num"],
+        "Final Away": None, "Final Home": None,
+        "ML Result": "", "Spread Result": "", "Total Result": "",
+        "Status": "Pending", "Logged At": datetime.now().strftime("%Y-%m-%d %H:%M")
+    }
+
+def grade_log_row(row, fa, fh):
+    if fa == fh:
+        ml = "PUSH"
+    else:
+        winner = row["Away"] if fa > fh else row["Home"]
+        ml = "HIT" if row["ML Pick"] == winner else "MISS"
+    adj = (fh - fa) + float(row["Home Spread"])
+    if adj == 0:
+        sp = "PUSH"
+    else:
+        home_cov = adj > 0
+        sp = "HIT" if ((row["Spread Side"] == "Home") == home_cov) else "MISS"
+    tot = fa + fh
+    ou = float(row["Vegas Total"])
+    if tot == ou:
+        tt = "PUSH"
+    else:
+        went_over = tot > ou
+        tt = "HIT" if ((row["Total Side"] == "Over") == went_over) else "MISS"
+    return ml, sp, tt
+
+def _badge(res):
+    m = {"HIT": ("res-hit", "✅ HIT"), "MISS": ("res-miss", "❌ MISS"), "PUSH": ("res-push", "➖ PUSH")}
+    cls, txt = m.get(res, ("res-pend", "⏳ PENDING"))
+    return f"<span class='res-badge {cls}'>{txt}</span>"
+
+def _tier_pill(t):
+    return f"<span class='tier-pill-t{int(t)}'>Tier {int(t)}</span>"
+
+def _tier_record(df, t):
+    h = m = p = 0
+    for _, rw in df.iterrows():
+        for tc, rc in (("Spread Tier", "Spread Result"), ("Total Tier", "Total Result")):
+            if int(rw[tc]) == t:
+                h += rw[rc] == "HIT"
+                m += rw[rc] == "MISS"
+                p += rw[rc] == "PUSH"
+    return int(h), int(m), int(p)
+
+def render_log_card(rw):
+    graded = rw["Status"] == "Graded"
+    status = "<span class='res-badge res-hit'>GRADED</span>" if graded else "<span class='res-badge res-pend'>PENDING</span>"
+    final = ""
+    if graded:
+        final = (f"<div class='lg-final'>🏁 Final: <b>{rw['Away']} {int(float(rw['Final Away']))}</b> – "
+                 f"<b>{rw['Home']} {int(float(rw['Final Home']))}</b></div>")
+    html = (
+        f"<div class='lg-card'>"
+        f"<div class='lg-top'><div><div class='lg-date'>📅 {rw['Game Date']}</div>"
+        f"<div class='lg-match'>{rw['Matchup']}</div></div><div>{status}</div></div>"
+        f"<div class='lg-fav'>⭐ Favorite: <b>{rw['Favorite']}</b> · Total <b>{rw['Vegas Total']}</b></div>"
+        f"{final}"
+        f"<div class='lg-grid'>"
+        f"<div class='lg-cell'><div class='lg-lbl'>Sim Score</div><div class='lg-val'>{rw['Sim Away Score']} – {rw['Sim Home Score']}</div></div>"
+        f"<div class='lg-cell'><div class='lg-lbl'>Sim Spread (Home)</div><div class='lg-val'>{float(rw['Sim Spread']):+.1f}</div><div class='lg-sub'>Vegas {float(rw['Home Spread']):+.1f}</div></div>"
+        f"<div class='lg-cell'><div class='lg-lbl'>Sim Total</div><div class='lg-val'>{rw['Sim Total']}</div><div class='lg-sub'>Vegas {rw['Vegas Total']}</div></div>"
+        f"</div>"
+        f"<div class='lg-row'><span class='lg-bet'>💰 Moneyline: <b>{rw['ML Pick']}</b> ({rw['ML Fair Odds']}) · "
+        f"{rw['Away']} {rw['Away Win %']}% / {rw['Home']} {rw['Home Win %']}%</span>{_badge(rw['ML Result'])}</div>"
+        f"<div class='lg-row'><span class='lg-bet'>{_tier_pill(rw['Spread Tier'])} 📏 Spread: <b>{rw['Spread Pick']}</b> · {rw['Spread Pick %']}%</span>{_badge(rw['Spread Result'])}</div>"
+        f"<div class='lg-row'><span class='lg-bet'>{_tier_pill(rw['Total Tier'])} 📊 Total: <b>{rw['Total Pick']}</b> · {rw['Total Pick %']}%</span>{_badge(rw['Total Result'])}</div>"
+        f"</div>"
+    )
+    st.markdown(html, unsafe_allow_html=True)
+
+LOG_CSS = """
+<style>
+.lg-card { background-color:#161b22 !important; border:1px solid #30363d !important; border-left:4px solid #22c55e !important;
+  border-radius:12px; padding:11px 13px; margin:8px 0 12px 0; color:#e6edf3 !important; }
+.lg-top { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; }
+.lg-date { font-size:0.72rem; color:#94a3b8 !important; font-weight:600; }
+.lg-match { font-size:1.12rem; font-weight:800; color:#ffffff !important; letter-spacing:-0.01em; }
+.lg-fav { font-size:0.78rem; color:#cbd5e1 !important; margin:4px 0 6px 0; }
+.lg-fav b, .lg-final b { color:#ffffff !important; }
+.lg-final { font-size:0.80rem; color:#e2e8f0 !important; background:#0f172a !important; border-radius:8px; padding:5px 9px; margin-bottom:7px; }
+.lg-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin:6px 0 8px 0; }
+.lg-cell { background:#0f172a !important; border:1px solid #1e293b !important; border-radius:8px; padding:6px 8px; text-align:center; }
+.lg-lbl { font-size:0.62rem; color:#94a3b8 !important; text-transform:uppercase; letter-spacing:0.05em; font-weight:700; }
+.lg-val { font-size:1.02rem; font-weight:800; color:#7dd3fc !important; }
+.lg-sub { font-size:0.65rem; color:#94a3b8 !important; }
+.lg-row { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-top:1px solid #21262d; }
+.lg-bet { font-size:0.78rem; color:#e6edf3 !important; line-height:1.4; }
+.lg-bet b { color:#ffffff !important; }
+.res-badge { display:inline-block; font-size:0.66rem; font-weight:800; padding:3px 9px; border-radius:999px; letter-spacing:0.04em; white-space:nowrap; }
+.res-hit  { background:#064e3b !important; color:#6ee7b7 !important; border:1px solid #10b981; }
+.res-miss { background:#4c0519 !important; color:#fda4af !important; border:1px solid #f43f5e; }
+.res-push { background:#334155 !important; color:#e2e8f0 !important; border:1px solid #64748b; }
+.res-pend { background:#422006 !important; color:#fcd34d !important; border:1px solid #f59e0b; }
+.sum-card { border-radius:10px; padding:9px 10px; text-align:center; color:#ffffff !important; }
+.sum-t1 { background:linear-gradient(135deg,#064e3b,#065f46) !important; border:1.5px solid #10b981; }
+.sum-t2 { background:linear-gradient(135deg,#78350f,#92400e) !important; border:1.5px solid #f59e0b; }
+.sum-t3 { background:linear-gradient(135deg,#1e293b,#334155) !important; border:1.5px solid #64748b; }
+.sum-big { font-size:1.2rem; font-weight:800; color:#ffffff !important; }
+.sum-lbl { font-size:0.66rem; color:#e2e8f0 !important; text-transform:uppercase; letter-spacing:0.05em; font-weight:700; }
+.sum-sub { font-size:0.70rem; color:#f1f5f9 !important; }
+</style>
+"""
+
+if "gamelog" not in st.session_state or list(st.session_state.gamelog.columns) != LOG_COLS:
+    st.session_state.gamelog = pd.DataFrame(columns=LOG_COLS)
 st.session_state.setdefault("res", None)
 
 # Compact Mobile-Friendly Header Banner + Visible Sync & Reset Buttons
@@ -855,32 +1002,74 @@ with tab_sim:
         st.progress(min(1.0, max(0.0, r['bp'] / 100.0)))
 
         if st.button("📝 Log Game", use_container_width=True):
-            row = pd.DataFrame([{
-                "Date": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                "Matchup": f"{r['at']} @ {r['ht']}",
-                "Home Spread": r["hs"],
-                "Sim Spread": round(r["ps"], 1),
-                "Spread Edge": round(r["ps"] - r["hs"], 1),
-                "Vegas Total": r["ou"],
-                "Sim Total": round(r["pt"], 1),
-                "Total Edge": round(r["pt"] - r["ou"], 1),
-                "Away Win %": round(r["aw"], 1),
-                "Home Win %": round(r["hw"], 1),
-                "Away Cover %": round(r["ac"], 1),
-                "Home Cover %": round(r["hc"], 1),
-                "Over %": round(r["ov"], 1),
-                "Under %": round(r["un"], 1),
-                "Best Play": r["bb"],
-                "Tier": r["tr"],
-                "Hit %": round(r["bp"], 1)
-            }])
-            st.session_state.gamelog = pd.concat([st.session_state.gamelog, row], ignore_index=True)
-            st.success("Saved to GameLog!")
+            new_row = build_log_row(r, auto_d.strftime("%Y-%m-%d"))
+            gl = st.session_state.gamelog
+            gl = gl[gl["ID"] != new_row["ID"]]
+            st.session_state.gamelog = pd.concat([gl, pd.DataFrame([new_row])[LOG_COLS]], ignore_index=True)
+            st.success("Saved to GameLog! Grade it in the 📒 GameLog tab after the game.")
 
 with tab_log:
-    st.subheader("📒 Saved Simulations")
-    if len(st.session_state.gamelog) > 0:
-        st.dataframe(st.session_state.gamelog, use_container_width=True)
+    st.markdown(LOG_CSS, unsafe_allow_html=True)
+    st.markdown(
+        "<div class='lab-banner'><div class='lab-title'>📒 GameLog</div>"
+        "<div class='lab-sub'>Pre-game sim projections · tiered bets · post-game HIT / MISS grading</div></div>",
+        unsafe_allow_html=True
+    )
+    log_df = st.session_state.gamelog
+
+    if len(log_df) == 0:
+        st.info("No games logged yet. Run a simulation and tap **📝 Log Game**.")
+    else:
+        gdf = log_df[log_df["Status"] == "Graded"]
+        s1, s2, s3 = st.columns(3)
+        s1.metric("Logged", len(log_df))
+        s2.metric("Graded", len(gdf))
+        ml_h = int((gdf["ML Result"] == "HIT").sum()); ml_m = int((gdf["ML Result"] == "MISS").sum())
+        s3.metric("ML Record", f"{ml_h}-{ml_m}")
+
+        tcols = st.columns(3)
+        for t, col in zip((1, 2, 3), tcols):
+            h, m, p = _tier_record(gdf, t) if len(gdf) else (0, 0, 0)
+            rate = f"{h / (h + m) * 100:.0f}%" if (h + m) else "—"
+            col.markdown(
+                f"<div class='sum-card sum-t{t}'><div class='sum-lbl'>Tier {t}</div>"
+                f"<div class='sum-big'>{h}-{m}{('-' + str(p)) if p else ''}</div>"
+                f"<div class='sum-sub'>Hit rate {rate}</div></div>",
+                unsafe_allow_html=True
+            )
+
+        with st.expander("🏁 Grade a Game (enter final score)", expanded=len(log_df[log_df["Status"] == "Pending"]) > 0):
+            ids = list(log_df["ID"])
+            lbl = {rw["ID"]: f"{rw['Game Date']} · {rw['Matchup']} ({rw['Status']})" for _, rw in log_df.iterrows()}
+            pend = [i for i in ids if lbl[i].endswith("(Pending)")]
+            order = pend + [i for i in ids if i not in pend]
+            sel = st.selectbox("Game", order, format_func=lambda x: lbl[x], key="grade_sel")
+            sel_row = log_df[log_df["ID"] == sel].iloc[0]
+            g1, g2 = st.columns(2)
+            fa = g1.number_input(f"{sel_row['Away']} Final", min_value=0, step=1, value=0, key=f"fa_{sel}")
+            fh = g2.number_input(f"{sel_row['Home']} Final", min_value=0, step=1, value=0, key=f"fh_{sel}")
+            gb1, gb2 = st.columns(2)
+            if gb1.button("✅ Grade Game", use_container_width=True, type="primary"):
+                ml_r, sp_r, tt_r = grade_log_row(sel_row, int(fa), int(fh))
+                ix = st.session_state.gamelog.index[st.session_state.gamelog["ID"] == sel][0]
+                st.session_state.gamelog.loc[ix, ["Final Away", "Final Home", "ML Result", "Spread Result", "Total Result", "Status"]] = [
+                    int(fa), int(fh), ml_r, sp_r, tt_r, "Graded"
+                ]
+                st.rerun()
+            if gb2.button("🗑️ Remove Game", use_container_width=True):
+                st.session_state.gamelog = st.session_state.gamelog[st.session_state.gamelog["ID"] != sel].reset_index(drop=True)
+                st.rerun()
+
+        view = st.radio("Show", ["All", "Pending", "Graded"], horizontal=True, label_visibility="collapsed")
+        show = log_df.copy()
+        if view != "All":
+            show = show[show["Status"] == view]
+        show = show.sort_values(["Game Date", "Logged At"], ascending=False)
+        if len(show) == 0:
+            st.caption("Nothing here yet.")
+        for _, rw in show.iterrows():
+            render_log_card(rw)
+
         st.download_button(
             "⬇️ Download GameLog CSV",
             st.session_state.gamelog.to_csv(index=False).encode("utf-8"),
@@ -888,8 +1077,22 @@ with tab_log:
             "text/csv",
             use_container_width=True
         )
-    else:
-        st.info("No games logged yet. Run a simulation and tap **📝 Log Game**.")
+
+    with st.expander("📥 Restore a saved GameLog CSV"):
+        up = st.file_uploader("Upload nfl_gamelog.csv", type="csv", key="log_upload")
+        if up is not None and st.button("Load Uploaded Log", use_container_width=True):
+            try:
+                up_df = pd.read_csv(up)
+                for c in LOG_COLS:
+                    if c not in up_df.columns:
+                        up_df[c] = None
+                up_df = up_df[LOG_COLS].fillna({"ML Result": "", "Spread Result": "", "Total Result": ""})
+                cur = st.session_state.gamelog
+                up_df = up_df[~up_df["ID"].isin(cur["ID"])]
+                st.session_state.gamelog = pd.concat([cur, up_df], ignore_index=True)
+                st.rerun()
+            except Exception:
+                st.error("Could not read that file. Use a CSV downloaded from this GameLog.")
 
 with tab_how:
     st.markdown("""
