@@ -31,6 +31,7 @@ div[data-testid="stMetricValue"] { font-size: 1.25rem; font-weight: 700; }
     padding: 9px 13px;
     margin-bottom: 8px;
     color: #ffffff !important;
+    text-align: center;
 }
 .lab-title {
     font-size: 1.32rem;
@@ -332,6 +333,7 @@ INJURY_OPTIONS = [
     ("QB1 Out — Priced In (0.0 | +15% SD)", 0.0, 0.0, 1.15),
     ("QB1 Out — Late Scratch (-4.5 | +15% SD)", -4.5, 0.0, 1.15),
     ("WR1 / RB1 Out (-1.5 Off)", -1.5, 0.0, 1.00),
+    ("Skill Depth Player Out (-0.5 Off)", -0.5, 0.0, 1.00),
     ("OL Starter Out (-0.5 Off)", -0.5, 0.0, 1.00),
     ("Multiple OL Out (-1.5 Off)", -1.5, 0.0, 1.03),
     ("Multiple Starters Out (-3.0 Off)", -3.0, 0.0, 1.05),
@@ -513,17 +515,23 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
                 "wx_reason_short": "strong stadium wind/heavy precip"
             }
         elif eff_wind >= 12.0 or is_steady_rain:
-            reason_note = (
-                f"high rain chance ({max_pprob}%) & slick turf create wet-ball passing drag."
-                if (is_steady_rain and eff_wind < 12.0)
-                else "mild crosswind/wet-turf drag on deep throws."
-            )
-            short_tag = f"{max_pprob}% stadium rain" if (is_steady_rain and eff_wind < 12.0) else "stadium wind/rain"
+            wind_driven = eff_wind >= 12.0
+            if is_steady_rain and wind_driven:
+                reason_note = f"wind plus {max_pprob}% rain chance — slick ball and crosswind drag on deep throws."
+                short_tag = f"{max_pprob}% rain + wind"
+            elif is_steady_rain:
+                reason_note = f"high rain chance ({max_pprob}%) & slick turf create wet-ball passing drag."
+                short_tag = f"{max_pprob}% stadium rain"
+            else:
+                reason_note = "dry but gusty — mild crosswind drag on deep throws; little effect on game script."
+                short_tag = "stadium wind (dry)"
             return {
                 "venue": venue, "is_dome": False, "kickoff_display": kickoff_display, "tz_abbr": s_abbr,
                 "rec_val": -1.0, "rec_lbl": "12–15 mph (-1.0)",
                 "why": f"{cond_summary} — {reason_note}",
-                "severe_weather": False, "wind_impact": True,
+                "severe_weather": False,
+                "wind_impact": bool(is_steady_rain or eff_wind >= 15.0),
+                "wet": bool(is_steady_rain),
                 "wx_reason_short": short_tag
             }
         else:
@@ -576,7 +584,9 @@ def get_script_rec(h_sprd, ou_tot, pace_d, wx_info):
         return 0.35, "Shootout (+0.35)", f"High total ({ou_tot}) + fast pace ({pace_d:+.2f}s) in clean weather — correlated scoring."
     if wx_info.get("wind_impact"):
         wx_desc = wx_info.get("wx_reason_short") or "stadium weather"
-        return -0.15, "Run Heavy (-0.15)", f"Wet turf / {wx_desc} increases ball-security risk & favors ground-heavy script."
+        if wx_info.get("wet"):
+            return -0.15, "Run Heavy (-0.15)", f"Wet turf / {wx_desc} increases ball-security risk & favors ground-heavy script."
+        return -0.15, "Run Heavy (-0.15)", f"Strong dry wind ({wx_desc}) limits the deep passing game & favors a ground-heavy script."
     if ou_tot <= 41.5 or pace_d >= 0.6:
         return -0.15, "Run Heavy (-0.15)", f"Low total ({ou_tot}) / slow pace ({pace_d:+.2f}s) — ball-control script."
     return 0.20, "Normal Script (+0.20)", f"Balanced line ({abs_sprd:.1f} sprd / {ou_tot} O/U) & clean conditions — standard correlation."
@@ -608,7 +618,7 @@ def suggest_preset(inj_list):
         return "Multiple OL Out (-1.5 Off)", f"{len(ol_out)} linemen Out ({', '.join(p['name'] for p in ol_out[:3])}) — pass-pro and run-block depth hit (Healthy if already priced)."
     if skill_out:
         p = skill_out[0]
-        return "WR1 / RB1 Out (-1.5 Off)", f"{p['pos']} {p['name']} Out (Healthy if already priced)."
+        return "Skill Depth Player Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — depth chart rank unknown, so start at -0.5; upgrade to WR1 / RB1 Out (-1.5) only if he is a top starter and it is not priced in."
     if ol_out:
         p = ol_out[0]
         return "OL Starter Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — single lineman, small impact; use only if not priced in (Healthy if already priced)."
@@ -842,7 +852,7 @@ st.session_state.setdefault("res", None)
 # Compact Mobile-Friendly Header Banner + Visible Sync & Reset Buttons
 st.markdown(
     "<div class='lab-banner'>"
-    "<div class='lab-title'>🏈 Degen Lab Sim</div>"
+    "<div class='lab-title'>🏈 Degen Sim Lab</div>"
     "<div class='lab-sub'>10,000-Trial Calibrated NFL Monte Carlo Engine</div>"
     "</div>",
     unsafe_allow_html=True
