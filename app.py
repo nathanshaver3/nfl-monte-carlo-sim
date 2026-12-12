@@ -7,7 +7,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 import streamlit.components.v1 as components
 
-st.set_page_config(page_title="Degen Lab Sim", page_icon="🏈", layout="centered")
+st.set_page_config(page_title="Degen Sim Lab", page_icon="🏈", layout="centered")
 
 st.markdown("""
 <style>
@@ -216,6 +216,8 @@ LOCK_JS = """
 </script>
 """
 
+RETRACTABLE_ROOFS = ["Arizona", "Atlanta", "Dallas", "Houston", "Indianapolis"]
+
 TEAMS = [
     "Arizona", "Atlanta", "Baltimore", "Buffalo", "Carolina", "Chicago",
     "Cincinnati", "Cleveland", "Dallas", "Denver", "Detroit", "Green Bay",
@@ -422,11 +424,14 @@ def get_auto_kickoff_stadium_dt(away_t, home_t, sched):
     return target_d, default_t, stadium_tz_str, False
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
+def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
     """Fetches hourly forecast at the home stadium's coordinates & local timezone for the kickoff window."""
     venue, is_dome, lat, lon, stadium_tz_str = TEAM_COORDS.get(
         home_t, (home_t, False, 39.0, -94.5, "America/New_York")
     )
+    if is_dome and roof_open and home_t in RETRACTABLE_ROOFS:
+        is_dome = False
+        venue = venue.replace(" (Dome)", "") + " (Roof Open)"
     stadium_tz = ZoneInfo(stadium_tz_str)
     y, m, d = map(int, game_date_iso.split("-"))
     hh, mm = map(int, kickoff_hhmm.split(":"))
@@ -443,7 +448,7 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
             "tz_abbr": s_abbr,
             "rec_val": 0.0,
             "rec_lbl": "Dome / Calm (0.0)",
-            "why": "Indoor dome — zero wind, cold, or precipitation impact.",
+            "why": ("Retractable roof assumed closed — zero wind, cold, or precipitation impact. Switch Roof Status to Open if the roof is announced open." if home_t in RETRACTABLE_ROOFS else "Indoor dome — zero wind, cold, or precipitation impact."),
             "severe_weather": False,
             "wind_impact": False,
             "wx_reason_short": ""
@@ -514,8 +519,8 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
                 "severe_weather": True, "wind_impact": True,
                 "wx_reason_short": "strong stadium wind/heavy precip"
             }
-        elif eff_wind >= 12.0 or is_steady_rain:
-            wind_driven = eff_wind >= 12.0
+        elif avg_wind >= 12.0 or max_gust >= 22.0 or is_steady_rain:
+            wind_driven = avg_wind >= 12.0 or max_gust >= 22.0
             if is_steady_rain and wind_driven:
                 reason_note = f"wind plus {max_pprob}% rain chance — slick ball and crosswind drag on deep throws."
                 short_tag = f"{max_pprob}% rain + wind"
@@ -536,10 +541,14 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm):
             }
         else:
             cold_note = " (brisk temps, calm air)" if avg_temp <= 36.0 else ""
+            if avg_wind >= 9.0 or max_gust >= 18.0:
+                why_txt = f"{cond_summary} — dry/breezy, monitor pregame; no point deduction needed."
+            else:
+                why_txt = f"{cond_summary} — clean outdoor conditions{cold_note}."
             return {
                 "venue": venue, "is_dome": False, "kickoff_display": kickoff_display, "tz_abbr": s_abbr,
                 "rec_val": 0.0, "rec_lbl": "Dome / Calm (0.0)",
-                "why": f"{cond_summary} — clean outdoor conditions{cold_note}.",
+                "why": why_txt,
                 "severe_weather": False, "wind_impact": False,
                 "wx_reason_short": ""
             }
@@ -615,24 +624,28 @@ def suggest_preset(inj_list):
     if len(skill_out) >= 1 and len(off_out) >= 2:
         return "Multiple Starters Out (-3.0 Off)", f"{len(off_out)} offensive starters Out incl. skill player (Healthy if already priced)."
     if len(skill_out) == 0 and len(ol_out) >= 2:
-        return "Multiple OL Out (-1.5 Off)", f"{len(ol_out)} linemen Out ({', '.join(p['name'] for p in ol_out[:3])}) — pass-pro and run-block depth hit (Healthy if already priced)."
+        return "Multiple OL Out (-1.5 Off)", f"{', '.join(p['name'] for p in ol_out[:3])} Out — verify starter vs. depth roles; apply -1.5 only if multiple true starters are unpriced (Healthy if already priced)."
     if skill_out:
         p = skill_out[0]
         return "Skill Depth Player Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — depth chart rank unknown, so start at -0.5; upgrade to WR1 / RB1 Out (-1.5) only if he is a top starter and it is not priced in."
     if ol_out:
         p = ol_out[0]
-        return "OL Starter Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — single lineman, small impact; use only if not priced in (Healthy if already priced)."
+        return "OL Starter Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — verify starter vs. depth; leave Healthy (0.0) if backup or already priced in."
     if def_out:
         p = def_out[0]
         if p["pos"] in EDGE_STAR_POS:
             return "Def Starters Out — Priced In (+0.5 Opp)", f"{p['pos']} {p['name']} Out (+0.5 opp; step up to CB1 / Edge / LB Out +1.5 only if he is a top defender and it is a late scratch)."
-        return "Def Starters Out — Priced In (+0.5 Opp)", f"{p['pos']} {p['name']} Out (+0.5 opp; +1.5 if late)."
+        lb_note = " ESPN sometimes lists edge rushers as LB — if he is a top pass rusher, treat him as Edge." if p["pos"] == "LB" else ""
+        return "Def Starters Out — Priced In (+0.5 Opp)", f"{p['pos']} {p['name']} Out (+0.5 opp; +1.5 if late).{lb_note}"
     if q_players:
         return "Healthy (0.0)", f"{len(q_players)} Questionable — monitor pregame."
     return "Healthy (0.0)", "No key starters ruled out."
 
 
-def render_team_injury_box(team_short, inj_data):
+def _apply_injury_rec(sel_key, preset):
+    st.session_state[sel_key] = preset
+
+def render_team_injury_box(team_short, inj_data, sel_key=None):
     full_name = TEAM_TO_ESPN.get(team_short, team_short)
     plist = inj_data.get(full_name, [])
     rec_preset, rec_reason = suggest_preset(plist)
@@ -656,6 +669,9 @@ def render_team_injury_box(team_short, inj_data):
         f"</div>"
     )
     st.markdown(html, unsafe_allow_html=True)
+    if sel_key and st.session_state.get(sel_key) != rec_preset:
+        st.button("✅ Use recommendation", key=f"use_rec_{sel_key}", on_click=_apply_injury_rec,
+                  args=(sel_key, rec_preset), use_container_width=True)
 
 def get_metrics(tr, away, home, ou_tot):
     ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
@@ -865,6 +881,11 @@ if b_reset.button("🧹 Reset Simulator", use_container_width=True):
     st.session_state.res = None
     st.session_state["away_sel"] = None
     st.session_state["home_sel"] = None
+    st.session_state["wind_sel"] = 0.0
+    st.session_state["corr_sel"] = 0.20
+    st.session_state["a_inj_sel"] = "Healthy (0.0)"
+    st.session_state["h_inj_sel"] = "Healthy (0.0)"
+    st.session_state["roof_sel"] = "Closed"
     st.rerun()
 
 tab_sim, tab_log, tab_how = st.tabs(["🎯 Simulate", "📒 GameLog", "ℹ️ How It Works"])
@@ -905,10 +926,15 @@ with tab_sim:
 
         # Auto-resolve Kickoff Date, Hour & Stadium TZ cleanly without extra input widgets
         auto_d, auto_t, st_tz_str, found_on_sched = get_auto_kickoff_stadium_dt(away_t, home_t, sched)
+        roof_open = False
+        if home_t in RETRACTABLE_ROOFS:
+            roof_choice = st.radio("Roof Status (retractable)", ["Closed", "Open"], horizontal=True, key="roof_sel")
+            roof_open = roof_choice == "Open"
         wx_info = load_kickoff_weather(
             home_t,
             auto_d.strftime("%Y-%m-%d"),
-            auto_t.strftime("%H:%M")
+            auto_t.strftime("%H:%M"),
+            roof_open
         )
         sched_src = "ESPN Kickoff" if found_on_sched else "Est. Kickoff"
 
@@ -935,7 +961,7 @@ with tab_sim:
         # Clean V18 2x2 Grid Layout with each Live Recommendation Card directly below its associated dropdown
         w1, w2 = st.columns(2)
         with w1:
-            wind = st.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x])
+            wind = st.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x], key="wind_sel")
             st.markdown(
                 f"<div class='live-card'>"
                 f"<div class='live-card-hdr'>🌤️ Kickoff Forecast ({wx_info['tz_abbr']})</div>"
@@ -946,7 +972,7 @@ with tab_sim:
             )
 
         with w2:
-            corr = st.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x])
+            corr = st.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x], key="corr_sel")
             st.markdown(
                 f"<div class='live-card'>"
                 f"<div class='live-card-hdr'>📋 Game Script & Weather Impact</div>"
@@ -959,11 +985,11 @@ with tab_sim:
         i1, i2 = st.columns(2)
         with i1:
             a_inj_lbl = st.selectbox(f"{away_t} Injury", INJ_LABELS, key="a_inj_sel")
-            render_team_injury_box(away_t, inj_data)
+            render_team_injury_box(away_t, inj_data, "a_inj_sel")
 
         with i2:
             h_inj_lbl = st.selectbox(f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
-            render_team_injury_box(home_t, inj_data)
+            render_team_injury_box(home_t, inj_data, "h_inj_sel")
 
         a_net_inj = INJ_OWN[a_inj_lbl] + INJ_OPP[h_inj_lbl]
         h_net_inj = INJ_OWN[h_inj_lbl] + INJ_OPP[a_inj_lbl]
@@ -1170,12 +1196,16 @@ with tab_log:
 
 with tab_how:
     st.markdown("""
-    ### How Degen Lab Sim Works
+    ### How Degen Sim Lab Works
     * **Auto-Resolved Stadium Kickoff & Forecast:** Automatically detects the home team's stadium, indoor/dome status, local timezone, and ESPN kickoff date/hour—displaying it in the pinned matchup bar and feeding wind, snow, and high rain probability (`>= 70%`) into both the **Weather** and **Game Script** live cards.
     * **Home Spread Convention:** Negative (`-`) = Home team is favored. Positive (`+`) = Home team is the underdog.
     * **85/15 Market Blend (50/50 Form):** Anchors 85% to Vegas implied totals and 15% to a 50/50 blend of regressed Season (`75% Szn / 25% Venue`) and Last-3-Games TeamRankings efficiency.
     * **Right-Skewed NFL Score Calibration:** Shapes score draws with realistic right-skew and maps onto an expanded NFL key-number table (`16, 19, 21, 23, 26, 27, 30, 34` included) with mean-drift correction.
     * **Smart Injury Routing:** Distinguishes already-priced-in injuries (`QB1 Out — Priced In`, `Def Starters Out — Priced In`) from unpriced late scratches, routing defensive adjustments to the opponent.
     * **Overtime Score Propagation:** Resolves regulation ties with simulated OT scores (`+3` FG / `+6` TD) that flow through Moneyline, ATS Cover %, and Over/Under %.
+    * **Dry Wind Rule:** A deduction (-1.0) needs sustained wind of `12+ mph`, gusts of `22+ mph`, or steady rain. Dry breezy conditions (`9+ mph` / `18+ mph` gusts) show a pregame-monitor note with no deduction. Dry wind only triggers Run Heavy script at `15+ mph` effective wind.
+    * **Retractable Roofs:** Arizona, Atlanta, Dallas, Houston and Indianapolis assume a closed roof. Use the **Roof Status** selector to switch to Open and load the outdoor forecast.
+    * **Injury Presets:** Offensive linemen, skill players and defenders have separate presets (`OL Starter Out`, `Multiple OL Out`, `Skill Depth Player Out`). Tap **Use recommendation** to apply a card's suggested preset; always verify starter vs. depth role.
+    * **Reset:** Reset Simulator clears teams, results, weather, script, injury and roof selections.
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
