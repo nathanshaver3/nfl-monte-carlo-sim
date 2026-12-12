@@ -5,6 +5,7 @@ import requests
 from io import StringIO
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
+import time as _time
 import streamlit.components.v1 as components
 
 st.set_page_config(page_title="Degen Sim Lab", page_icon="🏈", layout="centered")
@@ -350,29 +351,54 @@ INJ_OWN = {x[0]: x[1] for x in INJURY_OPTIONS}
 INJ_OPP = {x[0]: x[2] for x in INJURY_OPTIONS}
 INJ_SDM = {x[0]: x[3] for x in INJURY_OPTIONS}
 
-@st.cache_data(ttl=21600, show_spinner=False)
-def load_tr():
-    urls = {
-        "off": "https://www.teamrankings.com/nfl/stat/points-per-game",
-        "def": "https://www.teamrankings.com/nfl/stat/opponent-points-per-game",
-        "pace": "https://www.teamrankings.com/nfl/stat/seconds-per-play",
-        "rz": "https://www.teamrankings.com/nfl/stat/red-zone-scoring-pct",
-        "to": "https://www.teamrankings.com/nfl/stat/turnover-margin-per-game"
-    }
-    out = {}
-    for k, u in urls.items():
+TR_URLS = {
+    "off": "https://www.teamrankings.com/nfl/stat/points-per-game",
+    "def": "https://www.teamrankings.com/nfl/stat/opponent-points-per-game",
+    "pace": "https://www.teamrankings.com/nfl/stat/seconds-per-play",
+    "rz": "https://www.teamrankings.com/nfl/stat/red-zone-scoring-pct",
+    "to": "https://www.teamrankings.com/nfl/stat/turnover-margin-per-game"
+}
+
+def _fetch_tr_table(url):
+    for _attempt in range(2):
         try:
-            html = requests.get(u, headers={"User-Agent": "Mozilla/5.0"}, timeout=10).text
+            html = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8).text
             df = pd.read_html(StringIO(html))[0]
             df.columns = [str(c).strip() for c in df.columns]
             sc = [c for c in df.columns if c.isdigit() and len(c) == 4][0]
             c = pd.DataFrame({"Team": df["Team"].astype(str).str.strip()})
-            for src, dst in [(sc, "S"), ("Last 3", "L3"), ("Home", "H"), ("Away", "A")]:
-                c[dst] = pd.to_numeric(df[src].astype(str).str.replace("%", "", regex=False), errors="coerce")
-            out[k] = c.set_index("Team")
+            for src_col, dst in [(sc, "S"), ("Last 3", "L3"), ("Home", "H"), ("Away", "A")]:
+                c[dst] = pd.to_numeric(df[src_col].astype(str).str.replace("%", "", regex=False), errors="coerce")
+            return c.set_index("Team")
         except Exception:
-            out[k] = None
+            continue
+    return None
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _load_tr_cached():
+    out = {}
+    for k, u in TR_URLS.items():
+        out[k] = _fetch_tr_table(u)
+        if k in ("off", "def", "pace") and out[k] is None:
+            raise RuntimeError(f"TeamRankings {k} table unavailable")
     return out
+
+def load_tr():
+    """Failed loads are never cached; falls back to last good data and records status for the warning banner."""
+    if _time.time() - st.session_state.get("tr_fail_ts", 0.0) < 60.0:
+        last = st.session_state.get("tr_last_good")
+        st.session_state["tr_status"] = "stale" if last else "missing"
+        return last or {k: None for k in TR_URLS}
+    try:
+        data = _load_tr_cached()
+        st.session_state["tr_last_good"] = data
+        st.session_state["tr_status"] = "live"
+        return data
+    except Exception:
+        st.session_state["tr_fail_ts"] = _time.time()
+        last = st.session_state.get("tr_last_good")
+        st.session_state["tr_status"] = "stale" if last else "missing"
+        return last or {k: None for k in TR_URLS}
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def load_espn_schedule():
@@ -501,6 +527,7 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
         eff_wind = max(avg_wind, avg_wind + 0.35 * max(0.0, max_gust - avg_wind))
         is_wintry_or_heavy = (max_precip >= 0.08 or max_pprob >= 65) and (avg_temp <= 34.0 or max_precip >= 0.20)
         is_steady_rain = (max_pprob >= 70) or (max_precip >= 0.05)
+        moderate_rain = max_precip >= 0.05
 
         cond_summary = f"{avg_temp:.0f}°F · {avg_wind:.0f} mph wind (gusts {max_gust:.0f} mph) · {max_pprob}% precip"
 
@@ -525,9 +552,12 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
             if is_steady_rain and wind_driven:
                 reason_note = f"wind plus {max_pprob}% rain chance — slick ball and crosswind drag on deep throws."
                 short_tag = f"{max_pprob}% rain + wind"
-            elif is_steady_rain:
-                reason_note = f"high rain chance ({max_pprob}%) & slick turf create wet-ball passing drag."
+            elif is_steady_rain and moderate_rain:
+                reason_note = f"high rain chance ({max_pprob}%) with moderate rainfall — slick turf creates wet-ball passing drag."
                 short_tag = f"{max_pprob}% stadium rain"
+            elif is_steady_rain:
+                reason_note = f"rain likely ({max_pprob}%) but light amounts — small passing drag, no game-script change."
+                short_tag = f"{max_pprob}% light rain"
             else:
                 reason_note = "dry but gusty — mild crosswind drag on deep throws; little effect on game script."
                 short_tag = "stadium wind (dry)"
@@ -536,8 +566,8 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
                 "rec_val": -1.0, "rec_lbl": "12–15 mph (-1.0)",
                 "why": f"{cond_summary} — {reason_note}",
                 "severe_weather": False,
-                "wind_impact": bool(is_steady_rain or eff_wind >= 15.0),
-                "wet": bool(is_steady_rain),
+                "wind_impact": bool(moderate_rain or eff_wind >= 15.0),
+                "wet": bool(moderate_rain),
                 "wx_reason_short": short_tag
             }
         else:
@@ -883,6 +913,7 @@ st.markdown(
 b_sync, b_reset = st.columns(2)
 if b_sync.button("🔄 Sync Live Data", use_container_width=True):
     st.cache_data.clear()
+    st.session_state["tr_fail_ts"] = 0.0
     st.rerun()
 if b_reset.button("🧹 Reset Simulator", use_container_width=True):
     st.session_state.res = None
@@ -902,6 +933,12 @@ with tab_sim:
         tr = load_tr()
         inj_data = load_espn_injuries()
         sched = load_espn_schedule()
+
+    _tr_status = st.session_state.get("tr_status", "live")
+    if _tr_status == "missing":
+        st.warning("⚠️ TeamRankings power & pace data unavailable — running on Vegas lines only (lower confidence). Tap Sync Live Data to retry.")
+    elif _tr_status == "stale":
+        st.info("ℹ️ Live TeamRankings refresh failed — using the last successfully loaded data. Tap Sync Live Data to retry.")
 
     c1, c2 = st.columns(2)
     away_t = c1.selectbox("Away Team", TEAMS, index=None, placeholder="Please Select Away Team", key="away_sel")
@@ -1230,8 +1267,9 @@ with tab_how:
     * **Smart Injury Routing:** Distinguishes already-priced-in injuries (`QB1 Out — Priced In`, `Def Starters Out — Priced In`) from unpriced late scratches, routing defensive adjustments to the opponent.
     * **Overtime Score Propagation:** Resolves regulation ties with simulated OT scores (`+3` FG / `+6` TD) that flow through Moneyline, ATS Cover %, and Over/Under %.
     * **Recommendations Made Easy:** Tap **⚡ Apply All Recommendations** to set Weather, Game Script and both Injury dropdowns at once, or use the **✅ Use recommendation** button under any single card. You can still change any dropdown afterward.
-    * **Dry Wind Rule:** A deduction (-1.0) needs sustained wind of `12+ mph`, gusts of `22+ mph`, or steady rain. Dry breezy conditions (`9+ mph` / `18+ mph` gusts) show a pregame-monitor note with no deduction. Dry wind only triggers Run Heavy script at `15+ mph` effective wind.
-    * **Rain Units:** The forecast request asks for precipitation in inches, matching the rain thresholds, so light showers no longer trigger the heavy-weather tier.
+    * **Rain Amount Matters:** A high rain chance alone (`70%+`) keeps the small -1.0 weather deduction, but Game Script only flips to Run Heavy for moderate rainfall (`0.05+ in/hr`) or `15+ mph` effective wind. Rain is requested in inches to match these thresholds.
+    * **Dry Wind Rule:** A deduction (-1.0) needs sustained wind of `12+ mph`, gusts of `22+ mph`, or steady rain. Dry breezy conditions (`9+ mph` / `18+ mph` gusts) show a pregame-monitor note with no deduction.
+    * **Data Safety:** Failed TeamRankings loads are never cached. If a refresh fails, the app reuses the last good data or shows a warning that it is running on Vegas lines only.
     * **Retractable Roofs:** Arizona, Atlanta, Dallas, Houston and Indianapolis assume a closed roof. Use the **Roof Status** selector to switch to Open and load the outdoor forecast.
     * **Injury Presets:** Offensive linemen, skill players and defenders have separate presets (`OL Starter Out`, `Multiple OL Out`, `Skill Depth Player Out`). Use `Long-Term Out — Already in Stats` for players already out for weeks, and always verify starter vs. depth role.
     * **Reset:** Reset Simulator clears teams, results, weather, script, injury and roof selections.
