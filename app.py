@@ -335,6 +335,7 @@ INJURY_OPTIONS = [
     ("QB1 Out — Priced In (0.0 | +15% SD)", 0.0, 0.0, 1.15),
     ("QB1 Out — Late Scratch (-4.5 | +15% SD)", -4.5, 0.0, 1.15),
     ("WR1 / RB1 Out (-1.5 Off)", -1.5, 0.0, 1.00),
+    ("Long-Term Out — Already in Stats (0.0)", 0.0, 0.0, 1.00),
     ("Skill Depth Player Out (-0.5 Off)", -0.5, 0.0, 1.00),
     ("OL Starter Out (-0.5 Off)", -0.5, 0.0, 1.00),
     ("Multiple OL Out (-1.5 Off)", -1.5, 0.0, 1.03),
@@ -459,7 +460,7 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
         u = (
             f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
             f"&hourly=temperature_2m,wind_speed_10m,wind_gusts_10m,precipitation_probability,precipitation"
-            f"&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone={stadium_tz_str}"
+            f"&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone={stadium_tz_str}"
             f"&start_date={date_str}&end_date={date_str}"
         )
         r = requests.get(u, timeout=8).json()
@@ -645,6 +646,10 @@ def suggest_preset(inj_list):
 def _apply_injury_rec(sel_key, preset):
     st.session_state[sel_key] = preset
 
+def _apply_many(vals):
+    for k, val in vals.items():
+        st.session_state[k] = val
+
 def render_team_injury_box(team_short, inj_data, sel_key=None):
     full_name = TEAM_TO_ESPN.get(team_short, team_short)
     plist = inj_data.get(full_name, [])
@@ -669,9 +674,11 @@ def render_team_injury_box(team_short, inj_data, sel_key=None):
         f"</div>"
     )
     st.markdown(html, unsafe_allow_html=True)
-    if sel_key and st.session_state.get(sel_key) != rec_preset:
+    if sel_key and st.session_state.get(sel_key, "Healthy (0.0)") != rec_preset:
         st.button("✅ Use recommendation", key=f"use_rec_{sel_key}", on_click=_apply_injury_rec,
                   args=(sel_key, rec_preset), use_container_width=True)
+    if plist and any(p["status"].lower() in ["out", "doubtful"] for p in plist):
+        st.caption("Out for weeks already? Pick “Long-Term Out — Already in Stats (0.0)”.")
 
 def get_metrics(tr, away, home, ou_tot):
     ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
@@ -958,6 +965,19 @@ with tab_sim:
         w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12–15 mph (-1.0)", -2.5: "16–20 mph (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
         s_map = {0.20: "Normal Script (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout (-0.25)"}
 
+        a_rec_preset, _a_why = suggest_preset(inj_data.get(TEAM_TO_ESPN.get(away_t, away_t), []))
+        h_rec_preset, _h_why = suggest_preset(inj_data.get(TEAM_TO_ESPN.get(home_t, home_t), []))
+        all_recs = {
+            "wind_sel": wx_info["rec_val"], "corr_sel": s_rec_val,
+            "a_inj_sel": a_rec_preset, "h_inj_sel": h_rec_preset
+        }
+        rec_defaults = {"wind_sel": 0.0, "corr_sel": 0.20, "a_inj_sel": "Healthy (0.0)", "h_inj_sel": "Healthy (0.0)"}
+        if all(st.session_state.get(k, rec_defaults[k]) == val for k, val in all_recs.items()):
+            st.caption("✅ All recommendations applied — you can still change any dropdown.")
+        else:
+            st.button("⚡ Apply All Recommendations", key="apply_all_recs", on_click=_apply_many,
+                      args=(all_recs,), use_container_width=True, type="primary")
+
         # Clean V18 2x2 Grid Layout with each Live Recommendation Card directly below its associated dropdown
         w1, w2 = st.columns(2)
         with w1:
@@ -970,6 +990,9 @@ with tab_sim:
                 f"</div>",
                 unsafe_allow_html=True
             )
+            if st.session_state.get("wind_sel", 0.0) != wx_info["rec_val"]:
+                st.button("✅ Use recommendation", key="use_rec_wind", on_click=_apply_injury_rec,
+                          args=("wind_sel", wx_info["rec_val"]), use_container_width=True)
 
         with w2:
             corr = st.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x], key="corr_sel")
@@ -981,6 +1004,9 @@ with tab_sim:
                 f"</div>",
                 unsafe_allow_html=True
             )
+            if st.session_state.get("corr_sel", 0.20) != s_rec_val:
+                st.button("✅ Use recommendation", key="use_rec_corr", on_click=_apply_injury_rec,
+                          args=("corr_sel", s_rec_val), use_container_width=True)
 
         i1, i2 = st.columns(2)
         with i1:
@@ -1203,9 +1229,11 @@ with tab_how:
     * **Right-Skewed NFL Score Calibration:** Shapes score draws with realistic right-skew and maps onto an expanded NFL key-number table (`16, 19, 21, 23, 26, 27, 30, 34` included) with mean-drift correction.
     * **Smart Injury Routing:** Distinguishes already-priced-in injuries (`QB1 Out — Priced In`, `Def Starters Out — Priced In`) from unpriced late scratches, routing defensive adjustments to the opponent.
     * **Overtime Score Propagation:** Resolves regulation ties with simulated OT scores (`+3` FG / `+6` TD) that flow through Moneyline, ATS Cover %, and Over/Under %.
+    * **Recommendations Made Easy:** Tap **⚡ Apply All Recommendations** to set Weather, Game Script and both Injury dropdowns at once, or use the **✅ Use recommendation** button under any single card. You can still change any dropdown afterward.
     * **Dry Wind Rule:** A deduction (-1.0) needs sustained wind of `12+ mph`, gusts of `22+ mph`, or steady rain. Dry breezy conditions (`9+ mph` / `18+ mph` gusts) show a pregame-monitor note with no deduction. Dry wind only triggers Run Heavy script at `15+ mph` effective wind.
+    * **Rain Units:** The forecast request asks for precipitation in inches, matching the rain thresholds, so light showers no longer trigger the heavy-weather tier.
     * **Retractable Roofs:** Arizona, Atlanta, Dallas, Houston and Indianapolis assume a closed roof. Use the **Roof Status** selector to switch to Open and load the outdoor forecast.
-    * **Injury Presets:** Offensive linemen, skill players and defenders have separate presets (`OL Starter Out`, `Multiple OL Out`, `Skill Depth Player Out`). Tap **Use recommendation** to apply a card's suggested preset; always verify starter vs. depth role.
+    * **Injury Presets:** Offensive linemen, skill players and defenders have separate presets (`OL Starter Out`, `Multiple OL Out`, `Skill Depth Player Out`). Use `Long-Term Out — Already in Stats` for players already out for weeks, and always verify starter vs. depth role.
     * **Reset:** Reset Simulator clears teams, results, weather, script, injury and roof selections.
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
