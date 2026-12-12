@@ -332,6 +332,8 @@ INJURY_OPTIONS = [
     ("QB1 Out — Priced In (0.0 | +15% SD)", 0.0, 0.0, 1.15),
     ("QB1 Out — Late Scratch (-4.5 | +15% SD)", -4.5, 0.0, 1.15),
     ("WR1 / RB1 Out (-1.5 Off)", -1.5, 0.0, 1.00),
+    ("OL Starter Out (-0.5 Off)", -0.5, 0.0, 1.00),
+    ("Multiple OL Out (-1.5 Off)", -1.5, 0.0, 1.03),
     ("Multiple Starters Out (-3.0 Off)", -3.0, 0.0, 1.05),
     ("Def Starters Out — Priced In (+0.5 Opp)", 0.0, 0.5, 1.03),
     ("CB1 / Edge / LB Out — Late (+1.5 Opp)", 0.0, 1.5, 1.00),
@@ -579,6 +581,11 @@ def get_script_rec(h_sprd, ou_tot, pace_d, wx_info):
         return -0.15, "Run Heavy (-0.15)", f"Low total ({ou_tot}) / slow pace ({pace_d:+.2f}s) — ball-control script."
     return 0.20, "Normal Script (+0.20)", f"Balanced line ({abs_sprd:.1f} sprd / {ou_tot} O/U) & clean conditions — standard correlation."
 
+OL_POS = ["OL", "OT", "OG", "C", "LT", "RT", "LG", "RG", "T", "G"]
+SKILL_POS = ["WR", "RB", "TE", "FB"]
+DEF_POS = ["CB", "DE", "LB", "OLB", "ILB", "MLB", "EDGE", "DT", "NT", "S", "FS", "SS", "DB", "DL"]
+EDGE_STAR_POS = ["OLB", "EDGE", "DE", "CB"]
+
 def suggest_preset(inj_list):
     if not inj_list:
         return "Healthy (0.0)", "No Out/Questionable players listed."
@@ -586,22 +593,34 @@ def suggest_preset(inj_list):
     q_players = [p for p in inj_list if p["status"].lower() == "questionable"]
 
     qb_out = [p for p in out_players if p["pos"] == "QB"]
-    off_out = [p for p in out_players if p["pos"] in ["WR", "RB", "TE", "OT", "OG", "C", "OL"]]
-    def_out = [p for p in out_players if p["pos"] in ["CB", "DE", "LB", "EDGE", "DT", "S", "DB", "DL"]]
+    skill_out = [p for p in out_players if p["pos"] in SKILL_POS]
+    ol_out = [p for p in out_players if p["pos"] in OL_POS]
+    off_out = skill_out + ol_out
+    def_out = [p for p in out_players if p["pos"] in DEF_POS]
 
     if qb_out:
         return "QB1 Out — Priced In (0.0 | +15% SD)", f"QB {qb_out[0]['name']} Out (Late Scratch if unpriced)."
     if len(def_out) >= 2 and len(off_out) == 0:
         return "Def Starters Out — Priced In (+0.5 Opp)", f"{len(def_out)} defenders Out (+0.5 opp; +2.0 if late scratch)."
-    if len(off_out) >= 2:
-        return "Multiple Starters Out (-3.0 Off)", f"{len(off_out)} offensive starters Out (Healthy if already priced)."
-    if off_out:
-        return "WR1 / RB1 Out (-1.5 Off)", f"{off_out[0]['pos']} {off_out[0]['name']} Out (Healthy if already priced)."
+    if len(skill_out) >= 1 and len(off_out) >= 2:
+        return "Multiple Starters Out (-3.0 Off)", f"{len(off_out)} offensive starters Out incl. skill player (Healthy if already priced)."
+    if len(skill_out) == 0 and len(ol_out) >= 2:
+        return "Multiple OL Out (-1.5 Off)", f"{len(ol_out)} linemen Out ({', '.join(p['name'] for p in ol_out[:3])}) — pass-pro and run-block depth hit (Healthy if already priced)."
+    if skill_out:
+        p = skill_out[0]
+        return "WR1 / RB1 Out (-1.5 Off)", f"{p['pos']} {p['name']} Out (Healthy if already priced)."
+    if ol_out:
+        p = ol_out[0]
+        return "OL Starter Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — single lineman, small impact; use only if not priced in (Healthy if already priced)."
     if def_out:
-        return "Def Starters Out — Priced In (+0.5 Opp)", f"{def_out[0]['pos']} {def_out[0]['name']} Out (+0.5 opp; +1.5 if late)."
+        p = def_out[0]
+        if p["pos"] in EDGE_STAR_POS:
+            return "Def Starters Out — Priced In (+0.5 Opp)", f"{p['pos']} {p['name']} Out (+0.5 opp; step up to CB1 / Edge / LB Out +1.5 only if he is a top defender and it is a late scratch)."
+        return "Def Starters Out — Priced In (+0.5 Opp)", f"{p['pos']} {p['name']} Out (+0.5 opp; +1.5 if late)."
     if q_players:
         return "Healthy (0.0)", f"{len(q_players)} Questionable — monitor pregame."
     return "Healthy (0.0)", "No key starters ruled out."
+
 
 def render_team_injury_box(team_short, inj_data):
     full_name = TEAM_TO_ESPN.get(team_short, team_short)
