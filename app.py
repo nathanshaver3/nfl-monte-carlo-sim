@@ -523,13 +523,16 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
         max_gust = float(np.max(gusts)) if gusts else avg_wind
         max_precip = float(np.max(precips)) if precips else 0.0
         max_pprob = int(np.max(pprobs)) if pprobs else 0
+        avg_precip = float(np.mean(precips)) if precips else 0.0
 
         eff_wind = max(avg_wind, avg_wind + 0.35 * max(0.0, max_gust - avg_wind))
         is_wintry_or_heavy = (max_precip >= 0.08 or max_pprob >= 65) and (avg_temp <= 34.0 or max_precip >= 0.20)
         is_steady_rain = (max_pprob >= 70) or (max_precip >= 0.05)
-        moderate_rain = max_precip >= 0.05
+        moderate_rain = (avg_precip >= 0.10) or (max_precip >= 0.20)
 
         cond_summary = f"{avg_temp:.0f}°F · {avg_wind:.0f} mph wind (gusts {max_gust:.0f} mph) · {max_pprob}% precip"
+        if max_precip > 0:
+            cond_summary += f" ({avg_precip:.2f} in/hr avg, peak {max_precip:.2f})"
 
         if eff_wind >= 20.0 or (is_wintry_or_heavy and avg_temp <= 34.0):
             return {
@@ -553,10 +556,10 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
                 reason_note = f"wind plus {max_pprob}% rain chance — slick ball and crosswind drag on deep throws."
                 short_tag = f"{max_pprob}% rain + wind"
             elif is_steady_rain and moderate_rain:
-                reason_note = f"high rain chance ({max_pprob}%) with moderate rainfall — slick turf creates wet-ball passing drag."
+                reason_note = f"high rain chance ({max_pprob}%) with moderate rainfall (avg {avg_precip:.2f} in/hr) — slick turf creates wet-ball passing drag."
                 short_tag = f"{max_pprob}% stadium rain"
             elif is_steady_rain:
-                reason_note = f"rain likely ({max_pprob}%) but light amounts — small passing drag, no game-script change."
+                reason_note = f"rain likely ({max_pprob}%) but light amounts (avg {avg_precip:.2f} in/hr) — small passing drag, no game-script change."
                 short_tag = f"{max_pprob}% light rain"
             else:
                 reason_note = "dry but gusty — mild crosswind drag on deep throws; little effect on game script."
@@ -607,11 +610,63 @@ def load_espn_injuries():
                     ath = inj.get("athlete", {})
                     name = ath.get("shortName") or ath.get("displayName", "Unknown")
                     pos = ath.get("position", {}).get("abbreviation", "")
-                    items.append({"name": name, "pos": pos, "status": status})
+                    items.append({"name": name, "pos": pos, "status": status, "id": ath.get("id"), "date": str(inj.get("date", ""))})
             data[t_name] = items
     except Exception:
         pass
     return data
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def check_player_status(athlete_id):
+    """Returns {'games': n, 'days': days since last game} from the player's ESPN game log, or None if unverifiable."""
+    try:
+        url = f"https://site.web.api.espn.com/apis/common/v3/sports/football/nfl/athletes/{athlete_id}/gamelog"
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8).json()
+        if "events" not in r:
+            return None
+        events = r.get("events") or {}
+        now = datetime.now()
+        season_year = now.year if now.month >= 8 else now.year - 1
+        season_start = datetime(season_year, 8, 1)
+        items = events.values() if isinstance(events, dict) else events
+        dates, seen = [], 0
+        for ev in items:
+            seen += 1
+            try:
+                d = datetime.strptime(str(ev.get("gameDate", ""))[:10], "%Y-%m-%d")
+            except Exception:
+                continue
+            if season_start <= d <= now:
+                dates.append(d)
+        if seen > 0 and not dates:
+            parsed_any = any(str(ev.get("gameDate", ""))[:4].isdigit() for ev in (events.values() if isinstance(events, dict) else events))
+            if not parsed_any:
+                return None
+        if not dates:
+            return {"games": 0, "days": None}
+        return {"games": len(dates), "days": (now - max(dates)).days}
+    except Exception:
+        return None
+
+def annotate_injuries(plist):
+    """Tags each Out/Doubtful player as new / recent / long / unknown based on how long he has been absent."""
+    out, checked = [], 0
+    for p in plist:
+        q = dict(p)
+        q["avail"] = "n/a"
+        if q["status"].lower() in ["out", "doubtful"]:
+            info = check_player_status(q["id"]) if (q.get("id") and checked < 6) else None
+            checked += 1
+            if info is None:
+                q["avail"] = "unknown"
+            elif info["games"] == 0 or (info["days"] is not None and info["days"] >= 28):
+                q["avail"], q["days"], q["games"] = "long", info["days"], info["games"]
+            elif info["days"] is not None and info["days"] >= 10:
+                q["avail"], q["days"], q["games"] = "recent", info["days"], info["games"]
+            else:
+                q["avail"], q["days"], q["games"] = "new", info["days"], info["games"]
+        out.append(q)
+    return out
 
 def get_script_rec(h_sprd, ou_tot, pace_d, wx_info):
     """Analyzes Vegas line, team pace, AND stadium kickoff weather/rain to recommend Game Script correlation."""
@@ -636,7 +691,7 @@ SKILL_POS = ["WR", "RB", "TE", "FB"]
 DEF_POS = ["CB", "DE", "LB", "OLB", "ILB", "MLB", "EDGE", "DT", "NT", "S", "FS", "SS", "DB", "DL"]
 EDGE_STAR_POS = ["OLB", "EDGE", "DE", "CB"]
 
-def suggest_preset(inj_list):
+def _suggest_core(inj_list):
     if not inj_list:
         return "Healthy (0.0)", "No Out/Questionable players listed."
     out_players = [p for p in inj_list if p["status"].lower() in ["out", "doubtful"]]
@@ -673,6 +728,34 @@ def suggest_preset(inj_list):
     return "Healthy (0.0)", "No key starters ruled out."
 
 
+def _avail_txt(p):
+    if p.get("games") == 0:
+        return f"{p['pos']} {p['name']} (no games played this season)"
+    if p.get("days") is not None:
+        return f"{p['pos']} {p['name']} (last played {p['days']} days ago)"
+    return f"{p['pos']} {p['name']}"
+
+def suggest_preset(inj_list):
+    """Checks whether Out players have been absent long enough to already be in season / Last-3 stats."""
+    if not inj_list:
+        return _suggest_core(inj_list)
+    is_out = lambda p: p["status"].lower() in ["out", "doubtful"]
+    long_out = [p for p in inj_list if is_out(p) and p.get("avail") == "long"]
+    recent_out = [p for p in inj_list if is_out(p) and p.get("avail") == "recent"]
+    unknown_out = [p for p in inj_list if is_out(p) and p.get("avail") == "unknown"]
+    active = [p for p in inj_list if not (is_out(p) and p.get("avail") == "long")]
+    preset, reason = _suggest_core(active)
+    if long_out:
+        names = ", ".join(_avail_txt(p) for p in long_out[:3])
+        if not any(is_out(p) for p in active):
+            return "Long-Term Out — Already in Stats (0.0)", f"{names} — absent for weeks, already reflected in season / Last-3 stats, so no extra adjustment."
+        reason += f" Ignored long-term absence already in stats: {names}."
+    if recent_out:
+        reason += f" Missed recent games ({', '.join(_avail_txt(p) for p in recent_out[:2])}) — partly in Last-3 stats."
+    if unknown_out and not long_out:
+        reason += " Couldn't verify how long he has been out — check if it's a long-term injury."
+    return preset, reason
+
 def _apply_injury_rec(sel_key, preset):
     st.session_state[sel_key] = preset
 
@@ -682,7 +765,7 @@ def _apply_many(vals):
 
 def render_team_injury_box(team_short, inj_data, sel_key=None):
     full_name = TEAM_TO_ESPN.get(team_short, team_short)
-    plist = inj_data.get(full_name, [])
+    plist = annotate_injuries(inj_data.get(full_name, []))
     rec_preset, rec_reason = suggest_preset(plist)
 
     if not plist:
@@ -692,7 +775,8 @@ def render_team_injury_box(team_short, inj_data, sel_key=None):
         for p in plist[:5]:
             cls = "badge-out" if p["status"].lower() in ["out", "doubtful"] else "badge-q"
             tag = "OUT" if p["status"].lower() == "out" else ("DBT" if p["status"].lower() == "doubtful" else "Q")
-            rows.append(f"<span class='{cls}'>[{tag}]</span> {p['pos']} {p['name']}")
+            avail_tag = {"long": " (long-term)", "recent": " (missed recent games)", "new": " (new)"}.get(p.get("avail"), "")
+            rows.append(f"<span class='{cls}'>[{tag}]</span> {p['pos']} {p['name']}{avail_tag}")
         more = f" (+{len(plist)-5} more)" if len(plist) > 5 else ""
         body = f"{' · '.join(rows)}{more}"
 
@@ -707,8 +791,8 @@ def render_team_injury_box(team_short, inj_data, sel_key=None):
     if sel_key and st.session_state.get(sel_key, "Healthy (0.0)") != rec_preset:
         st.button("✅ Use recommendation", key=f"use_rec_{sel_key}", on_click=_apply_injury_rec,
                   args=(sel_key, rec_preset), use_container_width=True)
-    if plist and any(p["status"].lower() in ["out", "doubtful"] for p in plist):
-        st.caption("Out for weeks already? Pick “Long-Term Out — Already in Stats (0.0)”.")
+    if any(p.get("avail") == "unknown" for p in plist):
+        st.caption("Couldn't verify how long a player has been out — if it's been weeks, pick “Long-Term Out — Already in Stats (0.0)”.")
 
 def get_metrics(tr, away, home, ou_tot):
     ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
@@ -1002,8 +1086,8 @@ with tab_sim:
         w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12–15 mph (-1.0)", -2.5: "16–20 mph (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
         s_map = {0.20: "Normal Script (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout (-0.25)"}
 
-        a_rec_preset, _a_why = suggest_preset(inj_data.get(TEAM_TO_ESPN.get(away_t, away_t), []))
-        h_rec_preset, _h_why = suggest_preset(inj_data.get(TEAM_TO_ESPN.get(home_t, home_t), []))
+        a_rec_preset, _a_why = suggest_preset(annotate_injuries(inj_data.get(TEAM_TO_ESPN.get(away_t, away_t), [])))
+        h_rec_preset, _h_why = suggest_preset(annotate_injuries(inj_data.get(TEAM_TO_ESPN.get(home_t, home_t), [])))
         all_recs = {
             "wind_sel": wx_info["rec_val"], "corr_sel": s_rec_val,
             "a_inj_sel": a_rec_preset, "h_inj_sel": h_rec_preset
@@ -1267,7 +1351,8 @@ with tab_how:
     * **Smart Injury Routing:** Distinguishes already-priced-in injuries (`QB1 Out — Priced In`, `Def Starters Out — Priced In`) from unpriced late scratches, routing defensive adjustments to the opponent.
     * **Overtime Score Propagation:** Resolves regulation ties with simulated OT scores (`+3` FG / `+6` TD) that flow through Moneyline, ATS Cover %, and Over/Under %.
     * **Recommendations Made Easy:** Tap **⚡ Apply All Recommendations** to set Weather, Game Script and both Injury dropdowns at once, or use the **✅ Use recommendation** button under any single card. You can still change any dropdown afterward.
-    * **Rain Amount Matters:** A high rain chance alone (`70%+`) keeps the small -1.0 weather deduction, but Game Script only flips to Run Heavy for moderate rainfall (`0.05+ in/hr`) or `15+ mph` effective wind. Rain is requested in inches to match these thresholds.
+    * **Rain Amount Matters:** A high rain chance alone (`70%+`) keeps the small -1.0 weather deduction, but Game Script only flips to Run Heavy for moderate rainfall (`0.10+ in/hr` averaged over the kickoff window, or a `0.20+` burst) or `15+ mph` effective wind. The card shows the average and peak rain rate in inches/hour.
+    * **Injury Stats Check:** For each Out/Doubtful player the app checks his ESPN game log. Players absent `4+ weeks` (or with no games this season) are tagged long-term and ignored because they're already in season/Last-3 stats; `10–27 days` is partly in Last-3; recent injuries get the full adjustment. If the log can't be checked, the card says so and you can choose manually.
     * **Dry Wind Rule:** A deduction (-1.0) needs sustained wind of `12+ mph`, gusts of `22+ mph`, or steady rain. Dry breezy conditions (`9+ mph` / `18+ mph` gusts) show a pregame-monitor note with no deduction.
     * **Data Safety:** Failed TeamRankings loads are never cached. If a refresh fails, the app reuses the last good data or shows a warning that it is running on Vegas lines only.
     * **Retractable Roofs:** Arizona, Atlanta, Dallas, Houston and Indianapolis assume a closed roof. Use the **Roof Status** selector to switch to Open and load the outdoor forecast.
