@@ -757,7 +757,7 @@ def annotate_injuries(plist, team_full=""):
         out.append(q)
     return out
 
-def get_script_rec(h_sprd, ou_tot, pace_d, wx_info):
+def get_script_rec(h_sprd, ou_tot, pace_d, wx_info, inj_net=0.0):
     """Analyzes Vegas line, team pace, AND stadium kickoff weather/rain to recommend Game Script correlation."""
     abs_sprd = abs(h_sprd)
     if wx_info.get("severe_weather"):
@@ -765,6 +765,8 @@ def get_script_rec(h_sprd, ou_tot, pace_d, wx_info):
     if abs_sprd >= 10.0:
         return -0.25, "Blowout (-0.25)", f"Wide spread ({abs_sprd:.1f} pts) — trailing team passes while leader milks clock."
     if ou_tot >= 49.5 and pace_d <= -0.3 and not wx_info.get("wind_impact"):
+        if inj_net <= -1.5:
+            return 0.20, "Normal Script (+0.20)", f"High total ({ou_tot}) + fast pace, but injuries cut expected scoring by {abs(inj_net):.1f} pts — Shootout downgraded to standard correlation."
         return 0.35, "Shootout (+0.35)", f"High total ({ou_tot}) + fast pace ({pace_d:+.2f}s) in clean weather — correlated scoring."
     if wx_info.get("wind_impact"):
         wx_desc = wx_info.get("wx_reason_short") or "stadium weather"
@@ -796,14 +798,16 @@ def _suggest_core(inj_list):
         return "QB1 Out — Priced In (0.0 | +15% SD)", f"QB {qb_out[0]['name']} Out (Late Scratch if unpriced)."
     if len(def_out) >= 2 and len(off_out) == 0:
         return "Def Starters Out — Priced In (+0.5 Opp)", f"{len(def_out)} defenders Out (+0.5 opp; +2.0 if late scratch)."
-    if len(skill_out) >= 1 and len(off_out) >= 2:
-        return "Multiple Starters Out (-3.0 Off)", f"{len(off_out)} offensive starters Out incl. skill player (Healthy if already priced)."
-    if len(skill_out) == 0 and len(ol_out) >= 2:
-        n_known = sum(1 for p in ol_out if p.get("role"))
-        n_start = sum(1 for p in ol_out if p.get("role") == "starter")
-        names = ', '.join(p['name'] for p in ol_out[:3])
+    eff_ol = [p for p in ol_out if p.get("role") != "rotation"]
+    eff_skill = [p for p in skill_out if p.get("role") != "rotation"]
+    if len(skill_out) >= 1 and len(eff_skill) + len(eff_ol) >= 2:
+        return "Multiple Starters Out (-3.0 Off)", f"{len(eff_skill) + len(eff_ol)} offensive starters Out incl. skill player (Healthy if already priced)."
+    if len(skill_out) == 0 and len(eff_ol) >= 2:
+        n_known = sum(1 for p in eff_ol if p.get("role"))
+        n_start = sum(1 for p in eff_ol if p.get("role") == "starter")
+        names = ', '.join(p['name'] for p in eff_ol[:3])
         if n_known:
-            return "Multiple OL Out (-1.5 Off)", f"{names} Out — {n_start} of {len(ol_out)} confirmed starters by snap share; apply -1.5 only if multiple starters are unpriced (Healthy if already priced)."
+            return "Multiple OL Out (-1.5 Off)", f"{names} Out — {n_start} of {len(eff_ol)} confirmed starters by snap share; apply -1.5 only if they are unpriced (Healthy if already priced)."
         return "Multiple OL Out (-1.5 Off)", f"{names} Out — snap shares unavailable, so verify starter vs. depth; apply -1.5 only if multiple true starters are unpriced (Healthy if already priced)."
     if skill_out:
         p = skill_out[0]
@@ -811,8 +815,14 @@ def _suggest_core(inj_list):
             return "WR1 / RB1 Out (-1.5 Off)", f"{p['pos']} {p['name']} Out — heavy-usage starter ({p.get('share'):.0f}% of snaps); use -1.5 unless already priced in."
         return "Skill Depth Player Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — " + (f"rotational/depth role ({p.get('share'):.0f}% of snaps), so -0.5." if p.get("share") is not None else "snap share unknown, so start at -0.5; upgrade to WR1 / RB1 Out (-1.5) only if he is a top starter and it is not priced in.")
     if ol_out:
-        p = ol_out[0]
-        return "OL Starter Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — verify starter vs. depth; leave Healthy (0.0) if backup or already priced in."
+        p = max(ol_out, key=lambda x: x.get("share") or 0)
+        others = [o for o in ol_out if o is not p]
+        extra = f" Also out: {', '.join(o['name'] for o in others[:2])} (rotation) — minimal added impact." if others else ""
+        if p.get("role") == "starter":
+            return "OL Starter Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — confirmed starter ({p['share']:.0f}% of snaps); small impact, use -0.5 unless already priced in.{extra}"
+        if p.get("role") == "rotation":
+            return "Healthy (0.0)", f"{p['pos']} {p['name']} Out — rotation lineman ({p['share']:.0f}% of snaps), negligible impact.{extra}"
+        return "OL Starter Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — snap share unavailable, so verify starter vs. depth; leave Healthy (0.0) if backup or already priced in."
     if def_out:
         p = def_out[0]
         if p["pos"] in EDGE_STAR_POS:
@@ -1199,7 +1209,6 @@ with tab_sim:
             a_pwr, h_pwr = a_veg, h_veg
 
         # Stadium kickoff forecast feeds into Game Script recommendation
-        s_rec_val, s_rec_lbl, s_rec_why = get_script_rec(h_sprd, ou_tot, pace_d, wx_info)
 
         w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12–15 mph (-1.0)", -2.5: "16–20 mph (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
         s_map = {0.20: "Normal Script (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout (-0.25)"}
@@ -1209,6 +1218,8 @@ with tab_sim:
         h_plist = annotate_injuries(inj_data.get(h_full, []), h_full)
         a_rec_preset, _a_why = suggest_preset(a_plist)
         h_rec_preset, _h_why = suggest_preset(h_plist)
+        _inj_net = INJ_OWN[a_rec_preset] + INJ_OWN[h_rec_preset] + INJ_OPP[a_rec_preset] + INJ_OPP[h_rec_preset]
+        s_rec_val, s_rec_lbl, s_rec_why = get_script_rec(h_sprd, ou_tot, pace_d, wx_info, _inj_net)
         all_recs = {
             "wind_sel": wx_info["rec_val"], "corr_sel": s_rec_val,
             "a_inj_sel": a_rec_preset, "h_inj_sel": h_rec_preset
@@ -1466,6 +1477,7 @@ with tab_how:
     * **Right-Skewed NFL Score Calibration:** Shapes score draws with realistic right-skew and maps onto an expanded NFL key-number table (`16, 19, 21, 23, 26, 27, 30, 34` included) with mean-drift correction.
     * **Smart Injury Routing:** Distinguishes already-priced-in injuries (`QB1 Out — Priced In`, `Def Starters Out — Priced In`) from unpriced late scratches, routing defensive adjustments to the opponent.
     * **Bias-Corrected Edges:** Every run also simulates a market-only game (no weather, injury, pace or power inputs) on the same random draws. Any lean that baseline shows with no real information (the score shape slightly favors Unders and underdogs) is subtracted from Cover %, Over % and Under %. Edges now come only from your real inputs: weather, game script, injuries, pace and power blend. Moneyline % and projected scores are unchanged.
+    * **Script Follows Injuries:** If the recommended injury presets cut expected scoring by 1.5+ points combined, a Shootout script is downgraded to Normal so the script never contradicts an Under-leaning model total. OL presets only count confirmed starters (by snap share); a single starter plus a rotation lineman gets the small `-0.5` preset.
     * **Overtime Score Propagation:** Resolves regulation ties with simulated OT scores (`+3` FG / `+6` TD) that flow through Moneyline, ATS Cover %, and Over/Under %.
     * **Recommendations Made Easy:** Tap **⚡ Apply All Recommendations** to set Weather, Game Script and both Injury dropdowns at once, or use the **✅ Use recommendation** button under any single card. You can still change any dropdown afterward.
     * **Rain Amount Matters:** A high rain chance alone (`70%+`) keeps the small -1.0 weather deduction, but Game Script only flips to Run Heavy for moderate rainfall (`0.10+ in/hr` averaged over the kickoff window, or a `0.20+` burst) or `15+ mph` effective wind. The card shows the average and peak rain rate in inches/hour.
