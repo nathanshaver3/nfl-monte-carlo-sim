@@ -216,6 +216,13 @@ LOCK_JS = """
 </script>
 """
 
+def select_only(target, label, options, **kwargs):
+    """Select-only dropdown: filter_mode=None disables typing natively (newer Streamlit); older versions fall back to the CSS/JS lock."""
+    try:
+        return target.selectbox(label, options, filter_mode=None, **kwargs)
+    except TypeError:
+        return target.selectbox(label, options, **kwargs)
+
 RETRACTABLE_ROOFS = ["Arizona", "Atlanta", "Dallas", "Houston", "Indianapolis"]
 
 TEAMS = [
@@ -615,56 +622,94 @@ def load_espn_injuries():
         pass
     return data
 
-@st.cache_data(ttl=21600, show_spinner=False)
-def check_player_status(athlete_id):
-    """Returns {'games': n, 'days': days since last game} from the player's ESPN game log, or None if unverifiable."""
-    try:
-        url = f"https://site.web.api.espn.com/apis/common/v3/sports/football/nfl/athletes/{athlete_id}/gamelog"
-        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8).json()
-        if "events" not in r:
-            return None
-        events = r.get("events") or {}
-        now = datetime.now()
-        season_year = now.year if now.month >= 8 else now.year - 1
-        season_start = datetime(season_year, 8, 1)
-        items = events.values() if isinstance(events, dict) else events
-        dates, seen = [], 0
-        for ev in items:
-            seen += 1
-            try:
-                d = datetime.strptime(str(ev.get("gameDate", ""))[:10], "%Y-%m-%d")
-            except Exception:
-                continue
-            if season_start <= d <= now:
-                dates.append(d)
-        if seen > 0 and not dates:
-            parsed_any = any(str(ev.get("gameDate", ""))[:4].isdigit() for ev in (events.values() if isinstance(events, dict) else events))
-            if not parsed_any:
-                return None
-        if not dates:
-            return {"games": 0, "days": None}
-        return {"games": len(dates), "days": (now - max(dates)).days}
-    except Exception:
-        return None
+TEAM_ABBRS = {
+    "Arizona": ["ARI"], "Atlanta": ["ATL"], "Baltimore": ["BAL"], "Buffalo": ["BUF"], "Carolina": ["CAR"],
+    "Chicago": ["CHI"], "Cincinnati": ["CIN"], "Cleveland": ["CLE"], "Dallas": ["DAL"], "Denver": ["DEN"],
+    "Detroit": ["DET"], "Green Bay": ["GB", "GNB"], "Houston": ["HOU"], "Indianapolis": ["IND"],
+    "Jacksonville": ["JAX", "JAC"], "Kansas City": ["KC", "KAN"], "Las Vegas": ["LV", "LVR", "OAK"],
+    "LA Chargers": ["LAC", "SD"], "LA Rams": ["LA", "LAR"], "Miami": ["MIA"], "Minnesota": ["MIN"],
+    "New England": ["NE", "NWE"], "New Orleans": ["NO", "NOR"], "NY Giants": ["NYG"], "NY Jets": ["NYJ"],
+    "Philadelphia": ["PHI"], "Pittsburgh": ["PIT"], "San Francisco": ["SF", "SFO"], "Seattle": ["SEA"],
+    "Tampa Bay": ["TB", "TAM"], "Tennessee": ["TEN"], "Washington": ["WAS", "WSH"]
+}
+_NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 
-def annotate_injuries(plist):
-    """Tags each Out/Doubtful player as new / recent / long / unknown based on how long he has been absent."""
-    out, checked = [], 0
+def _norm_name(s):
+    s = re.sub(r"[.'’]", "", str(s).lower()).replace(",", " ")
+    return " ".join(t for t in s.split() if t not in _NAME_SUFFIXES)
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def load_snap_counts():
+    """Free nflverse snap counts (per player per game). Raises on failure so failures are never cached."""
+    now = datetime.now()
+    season = now.year if now.month >= 8 else now.year - 1
+    url = f"https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_{season}.csv"
+    resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=25)
+    resp.raise_for_status()
+    cols = ["game_type", "week", "player", "position", "team", "offense_snaps", "offense_pct", "defense_snaps", "defense_pct"]
+    df = pd.read_csv(StringIO(resp.text), usecols=lambda c: c in cols)
+    if "game_type" in df.columns:
+        df = df[df["game_type"] == "REG"]
+    df = df.copy()
+    df["pnorm"] = df["player"].map(_norm_name)
+    return df
+
+def player_snap_profile(df, short_name, abbrs):
+    """Games played, games missed since his last snap, and recent snap share for one player."""
+    team_df = df[df["team"].isin(abbrs)]
+    if team_df.empty:
+        return None
+    toks = _norm_name(short_name).split()
+    if len(toks) < 2:
+        return None
+    first_i, last_part = toks[0][0], " ".join(toks[1:])
+    names = team_df["pnorm"]
+    mine = team_df[names.str.startswith(first_i) & names.str.endswith(last_part)]
+    team_weeks = sorted(team_df["week"].dropna().unique())
+    snaps = mine["offense_snaps"].fillna(0) + mine["defense_snaps"].fillna(0)
+    played = mine[snaps > 0]
+    if played.empty:
+        return {"games": 0, "missed": len(team_weeks), "share": None}
+    last_week = played["week"].max()
+    missed = sum(1 for w in team_weeks if w > last_week)
+    pct = played.sort_values("week").tail(6)[["offense_pct", "defense_pct"]].fillna(0).max(axis=1)
+    share = float(pct.mean())
+    share = share * 100.0 if share <= 1.5 else share
+    return {"games": int(len(played)), "missed": int(missed), "share": round(share, 0)}
+
+def _role_from_share(share):
+    if share is None:
+        return None
+    return "starter" if share >= 60 else ("rotation" if share >= 30 else "depth")
+
+def annotate_injuries(plist, team_full=""):
+    """Tags each Out/Doubtful player: long (4+ missed games / no snaps), recent (1-3), new (played last game), plus snap-share role."""
+    out = []
+    short_team = {v: k for k, v in TEAM_TO_ESPN.items()}.get(team_full, team_full)
+    abbrs = TEAM_ABBRS.get(short_team, [])
+    snaps_df, err = None, ""
+    if any(p["status"].lower() in ["out", "doubtful"] for p in plist):
+        try:
+            snaps_df = load_snap_counts()
+        except Exception:
+            err = "snap-count data unavailable"
     for p in plist:
         q = dict(p)
         q["avail"] = "n/a"
         if q["status"].lower() in ["out", "doubtful"]:
-            info = check_player_status(q["id"]) if (q.get("id") and checked < 6) else None
-            checked += 1
-            if info is None:
+            prof = player_snap_profile(snaps_df, q["name"], abbrs) if (snaps_df is not None and abbrs) else None
+            if prof is None:
                 q["avail"] = "unknown"
-                q["why_unknown"] = "no player ID in the injury feed" if not q.get("id") else ("only the first 6 players are checked" if checked > 6 else "ESPN game log unavailable")
-            elif info["games"] == 0 or (info["days"] is not None and info["days"] >= 28):
-                q["avail"], q["days"], q["games"] = "long", info["days"], info["games"]
-            elif info["days"] is not None and info["days"] >= 10:
-                q["avail"], q["days"], q["games"] = "recent", info["days"], info["games"]
+                q["why_unknown"] = err or "player not found in snap-count data"
             else:
-                q["avail"], q["days"], q["games"] = "new", info["days"], info["games"]
+                q["games"], q["missed"], q["share"] = prof["games"], prof["missed"], prof["share"]
+                q["role"] = _role_from_share(prof["share"])
+                if prof["games"] == 0 or prof["missed"] >= 4:
+                    q["avail"] = "long"
+                elif prof["missed"] >= 1:
+                    q["avail"] = "recent"
+                else:
+                    q["avail"] = "new"
         out.append(q)
     return out
 
@@ -713,7 +758,9 @@ def _suggest_core(inj_list):
         return "Multiple OL Out (-1.5 Off)", f"{', '.join(p['name'] for p in ol_out[:3])} Out — verify starter vs. depth roles; apply -1.5 only if multiple true starters are unpriced (Healthy if already priced)."
     if skill_out:
         p = skill_out[0]
-        return "Skill Depth Player Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — depth chart rank unknown, so start at -0.5; upgrade to WR1 / RB1 Out (-1.5) only if he is a top starter and it is not priced in."
+        if p.get("role") == "starter":
+            return "WR1 / RB1 Out (-1.5 Off)", f"{p['pos']} {p['name']} Out — heavy-usage starter ({p.get('share'):.0f}% of snaps); use -1.5 unless already priced in."
+        return "Skill Depth Player Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — " + (f"rotational/depth role ({p.get('share'):.0f}% of snaps), so -0.5." if p.get("share") is not None else "snap share unknown, so start at -0.5; upgrade to WR1 / RB1 Out (-1.5) only if he is a top starter and it is not priced in.")
     if ol_out:
         p = ol_out[0]
         return "OL Starter Out (-0.5 Off)", f"{p['pos']} {p['name']} Out — verify starter vs. depth; leave Healthy (0.0) if backup or already priced in."
@@ -729,31 +776,41 @@ def _suggest_core(inj_list):
 
 
 def _avail_txt(p):
+    name = f"{p['pos']} {p['name']}"
+    share = f", {p['share']:.0f}% of snaps" if p.get("share") is not None else ""
     if p.get("games") == 0:
-        return f"{p['pos']} {p['name']} (no games played this season)"
-    if p.get("days") is not None:
-        return f"{p['pos']} {p['name']} (last played {p['days']} days ago)"
-    return f"{p['pos']} {p['name']}"
+        return f"{name} (no snaps this season)"
+    if p.get("missed"):
+        return f"{name} (missed {p['missed']} straight game{'s' if p['missed'] != 1 else ''}{share})"
+    return f"{name} (played last game{share})"
 
 def suggest_preset(inj_list):
-    """Checks whether Out players have been absent long enough to already be in season / Last-3 stats."""
+    """Uses snap-count history: long-term absences and low-snap depth players are already in stats / negligible."""
     if not inj_list:
         return _suggest_core(inj_list)
     is_out = lambda p: p["status"].lower() in ["out", "doubtful"]
     long_out = [p for p in inj_list if is_out(p) and p.get("avail") == "long"]
-    recent_out = [p for p in inj_list if is_out(p) and p.get("avail") == "recent"]
+    depth_out = [p for p in inj_list if is_out(p) and p.get("avail") in ("new", "recent") and p.get("role") == "depth"]
+    recent_out = [p for p in inj_list if is_out(p) and p.get("avail") == "recent" and p.get("role") != "depth"]
     unknown_out = [p for p in inj_list if is_out(p) and p.get("avail") == "unknown"]
-    active = [p for p in inj_list if not (is_out(p) and p.get("avail") == "long")]
+    ignored_ids = {id(p) for p in long_out + depth_out}
+    active = [p for p in inj_list if id(p) not in ignored_ids]
     preset, reason = _suggest_core(active)
-    if long_out:
-        names = ", ".join(_avail_txt(p) for p in long_out[:3])
-        if not any(is_out(p) for p in active):
+    if not any(is_out(p) for p in active):
+        if long_out:
+            names = ", ".join(_avail_txt(p) for p in long_out[:3])
             return "Long-Term Out — Already in Stats (0.0)", f"{names} — absent for weeks, already reflected in season / Last-3 stats, so no extra adjustment."
-        reason += f" Ignored long-term absence already in stats: {names}."
+        if depth_out:
+            names = ", ".join(_avail_txt(p) for p in depth_out[:3])
+            return "Healthy (0.0)", f"{names} — low snap share, negligible impact on the game."
+    if long_out:
+        reason += f" Ignored long-term absence already in stats: {', '.join(_avail_txt(p) for p in long_out[:3])}."
+    if depth_out:
+        reason += f" Ignored low-snap depth player(s): {', '.join(_avail_txt(p) for p in depth_out[:3])}."
     if recent_out:
         reason += f" Missed recent games ({', '.join(_avail_txt(p) for p in recent_out[:2])}) — partly in Last-3 stats."
-    if unknown_out and not long_out:
-        reason += " Couldn't verify how long he has been out — check if it's a long-term injury."
+    if unknown_out:
+        reason += " Couldn't verify his snap history — check if it's a long-term injury."
     return preset, reason
 
 def _apply_injury_rec(sel_key, preset):
@@ -765,7 +822,7 @@ def _apply_many(vals):
 
 def render_team_injury_box(team_short, inj_data, sel_key=None):
     full_name = TEAM_TO_ESPN.get(team_short, team_short)
-    plist = annotate_injuries(inj_data.get(full_name, []))
+    plist = annotate_injuries(inj_data.get(full_name, []), full_name)
     rec_preset, rec_reason = suggest_preset(plist)
 
     if not plist:
@@ -776,6 +833,10 @@ def render_team_injury_box(team_short, inj_data, sel_key=None):
             cls = "badge-out" if p["status"].lower() in ["out", "doubtful"] else "badge-q"
             tag = "OUT" if p["status"].lower() == "out" else ("DBT" if p["status"].lower() == "doubtful" else "Q")
             avail_tag = {"long": " (long-term)", "recent": " (missed recent games)", "new": " (new)"}.get(p.get("avail"), "")
+            if p.get("role") and p.get("avail") in ("new", "recent"):
+                avail_tag = avail_tag[:-1] + f" · {p['role']}, {p['share']:.0f}% snaps)"
+            elif p.get("avail") == "long" and p.get("share") is not None:
+                avail_tag = f" (long-term · {p['share']:.0f}% snaps before)"
             rows.append(f"<span class='{cls}'>[{tag}]</span> {p['pos']} {p['name']}{avail_tag}")
         more = f" (+{len(plist)-5} more)" if len(plist) > 5 else ""
         body = f"{' · '.join(rows)}{more}"
@@ -793,7 +854,7 @@ def render_team_injury_box(team_short, inj_data, sel_key=None):
                   args=(sel_key, rec_preset), use_container_width=True)
     if any(p.get("avail") == "unknown" for p in plist):
         _why = next((p.get("why_unknown") for p in plist if p.get("avail") == "unknown"), "")
-        st.caption(f"Couldn't verify how long a player has been out ({_why}) — if it's been weeks, pick “Long-Term Out — Already in Stats (0.0)”.")
+        st.caption(f"Couldn't verify a player's snap history ({_why}) — if it's been weeks, pick “Long-Term Out — Already in Stats (0.0)”.")
 
 def get_metrics(tr, away, home, ou_tot):
     ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
@@ -1026,8 +1087,8 @@ with tab_sim:
         st.info("ℹ️ Live TeamRankings refresh failed — using the last successfully loaded data. Tap Sync Live Data to retry.")
 
     c1, c2 = st.columns(2)
-    away_t = c1.selectbox("Away Team", TEAMS, index=None, placeholder="Please Select Away Team", key="away_sel")
-    home_t = c2.selectbox("Home Team", TEAMS, index=None, placeholder="Please Select Home Team", key="home_sel")
+    away_t = select_only(c1, "Away Team", TEAMS, index=None, placeholder="Please Select Away Team", key="away_sel")
+    home_t = select_only(c2, "Home Team", TEAMS, index=None, placeholder="Please Select Home Team", key="home_sel")
     components.html(LOCK_JS, height=0)
 
     if away_t is None or home_t is None:
@@ -1087,8 +1148,8 @@ with tab_sim:
         w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12–15 mph (-1.0)", -2.5: "16–20 mph (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
         s_map = {0.20: "Normal Script (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout (-0.25)"}
 
-        a_rec_preset, _a_why = suggest_preset(annotate_injuries(inj_data.get(TEAM_TO_ESPN.get(away_t, away_t), [])))
-        h_rec_preset, _h_why = suggest_preset(annotate_injuries(inj_data.get(TEAM_TO_ESPN.get(home_t, home_t), [])))
+        a_rec_preset, _a_why = suggest_preset(annotate_injuries(inj_data.get(TEAM_TO_ESPN.get(away_t, away_t), []), TEAM_TO_ESPN.get(away_t, away_t)))
+        h_rec_preset, _h_why = suggest_preset(annotate_injuries(inj_data.get(TEAM_TO_ESPN.get(home_t, home_t), []), TEAM_TO_ESPN.get(home_t, home_t)))
         all_recs = {
             "wind_sel": wx_info["rec_val"], "corr_sel": s_rec_val,
             "a_inj_sel": a_rec_preset, "h_inj_sel": h_rec_preset
@@ -1103,7 +1164,7 @@ with tab_sim:
         # Clean V18 2x2 Grid Layout with each Live Recommendation Card directly below its associated dropdown
         w1, w2 = st.columns(2)
         with w1:
-            wind = st.selectbox("Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x], key="wind_sel")
+            wind = select_only(st, "Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x], key="wind_sel")
             st.markdown(
                 f"<div class='live-card'>"
                 f"<div class='live-card-hdr'>🌤️ Kickoff Forecast ({wx_info['tz_abbr']})</div>"
@@ -1117,7 +1178,7 @@ with tab_sim:
                           args=("wind_sel", wx_info["rec_val"]), use_container_width=True)
 
         with w2:
-            corr = st.selectbox("Game Script", list(s_map.keys()), format_func=lambda x: s_map[x], key="corr_sel")
+            corr = select_only(st, "Game Script", list(s_map.keys()), format_func=lambda x: s_map[x], key="corr_sel")
             st.markdown(
                 f"<div class='live-card'>"
                 f"<div class='live-card-hdr'>📋 Game Script & Weather Impact</div>"
@@ -1132,11 +1193,11 @@ with tab_sim:
 
         i1, i2 = st.columns(2)
         with i1:
-            a_inj_lbl = st.selectbox(f"{away_t} Injury", INJ_LABELS, key="a_inj_sel")
+            a_inj_lbl = select_only(st, f"{away_t} Injury", INJ_LABELS, key="a_inj_sel")
             render_team_injury_box(away_t, inj_data, "a_inj_sel")
 
         with i2:
-            h_inj_lbl = st.selectbox(f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
+            h_inj_lbl = select_only(st, f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
             render_team_injury_box(home_t, inj_data, "h_inj_sel")
 
         a_net_inj = INJ_OWN[a_inj_lbl] + INJ_OPP[h_inj_lbl]
@@ -1291,7 +1352,7 @@ with tab_log:
             lbl = {rw["ID"]: f"{rw['Game Date']} · {rw['Matchup']} ({rw['Status']})" for _, rw in log_df.iterrows()}
             pend = [i for i in ids if lbl[i].endswith("(Pending)")]
             order = pend + [i for i in ids if i not in pend]
-            sel = st.selectbox("Game", order, format_func=lambda x: lbl[x], key="grade_sel")
+            sel = select_only(st, "Game", order, format_func=lambda x: lbl[x], key="grade_sel")
             sel_row = log_df[log_df["ID"] == sel].iloc[0]
             g1, g2 = st.columns(2)
             fa = g1.number_input(f"{sel_row['Away']} Final", min_value=0, step=1, value=0, key=f"fa_{sel}")
@@ -1353,7 +1414,7 @@ with tab_how:
     * **Overtime Score Propagation:** Resolves regulation ties with simulated OT scores (`+3` FG / `+6` TD) that flow through Moneyline, ATS Cover %, and Over/Under %.
     * **Recommendations Made Easy:** Tap **⚡ Apply All Recommendations** to set Weather, Game Script and both Injury dropdowns at once, or use the **✅ Use recommendation** button under any single card. You can still change any dropdown afterward.
     * **Rain Amount Matters:** A high rain chance alone (`70%+`) keeps the small -1.0 weather deduction, but Game Script only flips to Run Heavy for moderate rainfall (`0.10+ in/hr` averaged over the kickoff window, or a `0.20+` burst) or `15+ mph` effective wind. The card shows the average and peak rain rate in inches/hour.
-    * **Injury Stats Check:** For each Out/Doubtful player the app checks his ESPN game log. Players absent `4+ weeks` (or with no games this season) are tagged long-term and ignored because they're already in season/Last-3 stats; `10–27 days` is partly in Last-3; recent injuries get the full adjustment. If the log can't be checked, the card says so and you can choose manually.
+    * **Injury Stats Check:** Free nflverse snap-count data shows how many straight games each Out/Doubtful player has missed and how much of the game he normally plays. `4+` missed games (or no snaps this season) = long-term, already in season/Last-3 stats, so no extra adjustment. Low snap share (`under 30%`) = negligible impact. Heavy-usage starters (`60%+`) get the full adjustment. If the data can't be matched, the card says so and you can choose manually.
     * **Dry Wind Rule:** A deduction (-1.0) needs sustained wind of `12+ mph`, gusts of `22+ mph`, or steady rain. Dry breezy conditions (`9+ mph` / `18+ mph` gusts) show a pregame-monitor note with no deduction.
     * **Data Safety:** Failed TeamRankings loads are never cached. If a refresh fails, the app reuses the last good data or shows a warning that it is running on Vegas lines only.
     * **Retractable Roofs:** Arizona, Atlanta, Dallas, Houston and Indianapolis assume a closed roof. Use the **Roof Status** selector to switch to Open and load the outdoor forecast.
