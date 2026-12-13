@@ -818,6 +818,10 @@ def suggest_preset(inj_list):
     ignored_ids = {id(p) for p in long_out + depth_out}
     active = [p for p in inj_list if id(p) not in ignored_ids]
     preset, reason = _suggest_core(active)
+    _STALE = "verify starter vs. depth; leave Healthy (0.0) if backup or already priced in."
+    for _p in active:
+        if _p.get("role") == "starter" and _p.get("share") is not None and _STALE in reason:
+            reason = reason.replace(_STALE, f"confirmed starter ({_p['share']:.0f}% of snaps) — use unless already priced in.")
     if not any(is_out(p) for p in active):
         if long_out:
             names = ", ".join(_avail_txt(p) for p in long_out[:3])
@@ -830,7 +834,8 @@ def suggest_preset(inj_list):
     if depth_out:
         reason += f" Ignored low-snap depth player(s): {', '.join(_avail_txt(p) for p in depth_out[:3])}."
     if recent_out:
-        reason += f" Missed recent games ({', '.join(_avail_txt(p) for p in recent_out[:2])}) — partly in Last-3 stats."
+        _m = max(p.get("missed", 0) for p in recent_out)
+        reason += f" Missed {_m} recent game{'s' if _m != 1 else ''} — partly in Last-3 stats."
     if unknown_out:
         reason += " Couldn't verify his snap history — check if it's a long-term injury."
     return preset, reason
@@ -1444,3 +1449,13 @@ with tab_how:
     * **Reset:** Reset Simulator clears teams, results, weather, script, injury and roof selections.
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
+
+
+    with st.expander("📋 Copy All App Code", expanded=False):
+        st.caption("Open the code block, then tap the copy icon to copy the entire Python file.")
+        try:
+            with open(__file__, "r", encoding="utf-8") as _source_file:
+                _full_source_text = _source_file.read()
+            st.code(_full_source_text, language="python", line_numbers=False)
+        except Exception as _source_error:
+            st.error(f"Could not load the app source file: {_source_error}")
