@@ -1,5 +1,6 @@
 import streamlit as st
 import numpy as np
+import re
 import pandas as pd
 import requests
 from io import StringIO, BytesIO
@@ -647,9 +648,9 @@ def load_snap_counts():
     cols = ["game_type", "week", "player", "position", "team", "offense_snaps", "offense_pct", "defense_snaps", "defense_pct"]
     errors = []
     for ext in ("csv", "parquet"):
-        for attempt in range(2):
+        for attempt in range(1):
             try:
-                resp = requests.get(f"{base}.{ext}", headers={"User-Agent": "Mozilla/5.0"}, timeout=30, allow_redirects=True)
+                resp = requests.get(f"{base}.{ext}", headers={"User-Agent": "Mozilla/5.0"}, timeout=15, allow_redirects=True)
                 resp.raise_for_status()
                 if ext == "csv":
                     df = pd.read_csv(StringIO(resp.content.decode("utf-8", errors="replace")))
@@ -668,7 +669,6 @@ def load_snap_counts():
                 return df
             except Exception as ex:
                 errors.append(f"{ext}: {type(ex).__name__} {str(ex)[:60]}")
-                _time.sleep(1)
     raise RuntimeError(" | ".join(errors[-2:]))
 
 def player_snap_profile(df, short_name, abbrs):
@@ -706,10 +706,15 @@ def annotate_injuries(plist, team_full=""):
     abbrs = TEAM_ABBRS.get(short_team, [])
     snaps_df, err = None, ""
     if any(p["status"].lower() in ["out", "doubtful"] for p in plist):
-        try:
-            snaps_df = load_snap_counts()
-        except Exception as ex:
-            err = f"snap-count data unavailable — {str(ex)[:140]}"
+        fail = st.session_state.get("_snap_fail")
+        if fail and _time.time() - fail[0] < 600:
+            err = fail[1]
+        else:
+            try:
+                snaps_df = load_snap_counts()
+            except Exception as ex:
+                err = f"snap-count data unavailable — {str(ex)[:140]}"
+                st.session_state["_snap_fail"] = (_time.time(), err)
     for p in plist:
         q = dict(p)
         q["avail"] = "n/a"
