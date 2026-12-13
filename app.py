@@ -182,17 +182,16 @@ div[data-testid="stMetricValue"] { font-size: 1.25rem; font-weight: 700; }
 </style>
 """, unsafe_allow_html=True)
 
-# Team dropdowns: select-only (no typing / no on-screen keyboard)
+# All dropdowns are select-only (no typing / no on-screen keyboard); only Spread and Total accept typed numbers
 TEAM_LOCK_CSS = """
 <style>
-div[data-baseweb="select"] input[aria-label="Away Team"],
-div[data-baseweb="select"] input[aria-label="Home Team"] {
+div[data-baseweb="select"] input {
     caret-color: transparent !important;
     cursor: pointer !important;
     user-select: none !important;
 }
-div[data-baseweb="select"] input[aria-label="Away Team"]::selection,
-div[data-baseweb="select"] input[aria-label="Home Team"]::selection { background: transparent; }
+div[data-baseweb="select"] input::selection { background: transparent; }
+div[data-baseweb="select"] { cursor: pointer; }
 </style>
 """
 st.markdown(TEAM_LOCK_CSS, unsafe_allow_html=True)
@@ -202,16 +201,16 @@ LOCK_JS = """
 (function() {
   const doc = window.parent.document;
   function lock() {
-    doc.querySelectorAll('input[aria-label="Away Team"], input[aria-label="Home Team"]').forEach(function(el) {
+    doc.querySelectorAll('div[data-baseweb="select"] input').forEach(function(el) {
       el.setAttribute('readonly', 'true');
       el.setAttribute('inputmode', 'none');
       el.setAttribute('autocomplete', 'off');
     });
   }
   lock();
-  if (!window.parent.__teamLockObs) {
-    window.parent.__teamLockObs = new MutationObserver(lock);
-    window.parent.__teamLockObs.observe(doc.body, {childList: true, subtree: true});
+  if (!window.parent.__selectLockObs) {
+    window.parent.__selectLockObs = new MutationObserver(lock);
+    window.parent.__selectLockObs.observe(doc.body, {childList: true, subtree: true});
   }
 })();
 </script>
@@ -659,6 +658,7 @@ def annotate_injuries(plist):
             checked += 1
             if info is None:
                 q["avail"] = "unknown"
+                q["why_unknown"] = "no player ID in the injury feed" if not q.get("id") else ("only the first 6 players are checked" if checked > 6 else "ESPN game log unavailable")
             elif info["games"] == 0 or (info["days"] is not None and info["days"] >= 28):
                 q["avail"], q["days"], q["games"] = "long", info["days"], info["games"]
             elif info["days"] is not None and info["days"] >= 10:
@@ -792,7 +792,8 @@ def render_team_injury_box(team_short, inj_data, sel_key=None):
         st.button("✅ Use recommendation", key=f"use_rec_{sel_key}", on_click=_apply_injury_rec,
                   args=(sel_key, rec_preset), use_container_width=True)
     if any(p.get("avail") == "unknown" for p in plist):
-        st.caption("Couldn't verify how long a player has been out — if it's been weeks, pick “Long-Term Out — Already in Stats (0.0)”.")
+        _why = next((p.get("why_unknown") for p in plist if p.get("avail") == "unknown"), "")
+        st.caption(f"Couldn't verify how long a player has been out ({_why}) — if it's been weeks, pick “Long-Term Out — Already in Stats (0.0)”.")
 
 def get_metrics(tr, away, home, ou_tot):
     ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
