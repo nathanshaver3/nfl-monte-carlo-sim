@@ -2,7 +2,7 @@ import streamlit as st
 import numpy as np
 import pandas as pd
 import requests
-from io import StringIO
+from io import StringIO, BytesIO
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 import time as _time
@@ -640,19 +640,36 @@ def _norm_name(s):
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def load_snap_counts():
-    """Free nflverse snap counts (per player per game). Raises on failure so failures are never cached."""
+    """Free nflverse snap counts. Tries CSV then Parquet, 2 attempts each; raises with the real reason so failures are never cached."""
     now = datetime.now()
     season = now.year if now.month >= 8 else now.year - 1
-    url = f"https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_{season}.csv"
-    resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=25)
-    resp.raise_for_status()
+    base = f"https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_{season}"
     cols = ["game_type", "week", "player", "position", "team", "offense_snaps", "offense_pct", "defense_snaps", "defense_pct"]
-    df = pd.read_csv(StringIO(resp.text), usecols=lambda c: c in cols)
-    if "game_type" in df.columns:
-        df = df[df["game_type"] == "REG"]
-    df = df.copy()
-    df["pnorm"] = df["player"].map(_norm_name)
-    return df
+    errors = []
+    for ext in ("csv", "parquet"):
+        for attempt in range(2):
+            try:
+                resp = requests.get(f"{base}.{ext}", headers={"User-Agent": "Mozilla/5.0"}, timeout=30, allow_redirects=True)
+                resp.raise_for_status()
+                if ext == "csv":
+                    df = pd.read_csv(StringIO(resp.content.decode("utf-8", errors="replace")))
+                else:
+                    df = pd.read_parquet(BytesIO(resp.content))
+                df = df[[c for c in cols if c in df.columns]].copy()
+                need = {"week", "player", "team"}
+                if not need.issubset(df.columns) or df.empty:
+                    raise ValueError("file has no usable rows/columns")
+                for c in ["offense_snaps", "offense_pct", "defense_snaps", "defense_pct"]:
+                    if c not in df.columns:
+                        df[c] = 0
+                if "game_type" in df.columns:
+                    df = df[df["game_type"] == "REG"].copy()
+                df["pnorm"] = df["player"].map(_norm_name)
+                return df
+            except Exception as ex:
+                errors.append(f"{ext}: {type(ex).__name__} {str(ex)[:60]}")
+                _time.sleep(1)
+    raise RuntimeError(" | ".join(errors[-2:]))
 
 def player_snap_profile(df, short_name, abbrs):
     """Games played, games missed since his last snap, and recent snap share for one player."""
@@ -691,8 +708,8 @@ def annotate_injuries(plist, team_full=""):
     if any(p["status"].lower() in ["out", "doubtful"] for p in plist):
         try:
             snaps_df = load_snap_counts()
-        except Exception:
-            err = "snap-count data unavailable"
+        except Exception as ex:
+            err = f"snap-count data unavailable — {str(ex)[:140]}"
     for p in plist:
         q = dict(p)
         q["avail"] = "n/a"
