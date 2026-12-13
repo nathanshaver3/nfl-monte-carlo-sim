@@ -329,6 +329,28 @@ def map_score_calibrated(target_mean, std_dev, z_draws):
     calibrated = np.maximum(0.0, (target_mean - drift) + z_adj * std_dev)
     return map_score(calibrated)
 
+def run_game_sim(am, hm, a_sd_, h_sd_, corr_, z1, z2, rng, n_sims):
+    """One regulation + overtime sim from shared random draws. Used for the model run and for the market-only baseline."""
+    z_away = corr_ * z1 + np.sqrt(max(0.0, 1.0 - corr_**2)) * z2
+    sa_reg = map_score_calibrated(am, a_sd_, z_away)
+    sh_reg = map_score_calibrated(hm, h_sd_, z1)
+    sa, sh = sa_reg.copy(), sh_reg.copy()
+    ties = (sa_reg == sh_reg)
+    if np.any(ties):
+        ot_home_prob = 0.5 + np.clip((hm - am) * 0.015, -0.15, 0.15)
+        ot_home_wins = rng.random(n_sims) < ot_home_prob
+        ot_pts = np.where(rng.random(n_sims) < 0.65, 3, 6)
+        sh = np.where(ties & ot_home_wins, sh + ot_pts, sh)
+        sa = np.where(ties & (~ot_home_wins), sa + ot_pts, sa)
+    return sa, sh
+
+def cover_over_pcts(sa, sh, h_sprd, ou_tot):
+    """Returns (away cover %, over %) ignoring pushes."""
+    mg, tot = sh - sa, sa + sh
+    hc, ac = np.sum((mg + h_sprd) > 0), np.sum((mg + h_sprd) < 0)
+    ov, un = np.sum(tot > ou_tot), np.sum(tot < ou_tot)
+    return ac / max(1, hc + ac) * 100.0, ov / max(1, ov + un) * 100.0
+
 def prob_to_american(p):
     """Converts win probability (0-100) to fair American odds string."""
     p_clip = min(99.0, max(1.0, float(p))) / 100.0
@@ -641,7 +663,7 @@ def _norm_name(s):
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def load_snap_counts():
-    """Free nflverse snap counts. Tries CSV then Parquet, 2 attempts each; raises with the real reason so failures are never cached."""
+    """Free nflverse snap counts. Tries CSV then Parquet, one attempt each; raises with the real reason so failures are never cached."""
     now = datetime.now()
     season = now.year if now.month >= 8 else now.year - 1
     base = f"https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_{season}"
@@ -702,7 +724,7 @@ def _role_from_share(share):
 def annotate_injuries(plist, team_full=""):
     """Tags each Out/Doubtful player: long (4+ missed games / no snaps), recent (1-3), new (played last game), plus snap-share role."""
     out = []
-    short_team = {v: k for k, v in TEAM_TO_ESPN.items()}.get(team_full, team_full)
+    short_team = ESPN_TO_TEAM.get(team_full, team_full)
     abbrs = TEAM_ABBRS.get(short_team, [])
     snaps_df, err = None, ""
     if any(p["status"].lower() in ["out", "doubtful"] for p in plist):
@@ -777,7 +799,12 @@ def _suggest_core(inj_list):
     if len(skill_out) >= 1 and len(off_out) >= 2:
         return "Multiple Starters Out (-3.0 Off)", f"{len(off_out)} offensive starters Out incl. skill player (Healthy if already priced)."
     if len(skill_out) == 0 and len(ol_out) >= 2:
-        return "Multiple OL Out (-1.5 Off)", f"{', '.join(p['name'] for p in ol_out[:3])} Out — verify starter vs. depth roles; apply -1.5 only if multiple true starters are unpriced (Healthy if already priced)."
+        n_known = sum(1 for p in ol_out if p.get("role"))
+        n_start = sum(1 for p in ol_out if p.get("role") == "starter")
+        names = ', '.join(p['name'] for p in ol_out[:3])
+        if n_known:
+            return "Multiple OL Out (-1.5 Off)", f"{names} Out — {n_start} of {len(ol_out)} confirmed starters by snap share; apply -1.5 only if multiple starters are unpriced (Healthy if already priced)."
+        return "Multiple OL Out (-1.5 Off)", f"{names} Out — snap shares unavailable, so verify starter vs. depth; apply -1.5 only if multiple true starters are unpriced (Healthy if already priced)."
     if skill_out:
         p = skill_out[0]
         if p.get("role") == "starter":
@@ -847,9 +874,10 @@ def _apply_many(vals):
     for k, val in vals.items():
         st.session_state[k] = val
 
-def render_team_injury_box(team_short, inj_data, sel_key=None):
+def render_team_injury_box(team_short, inj_data, sel_key=None, plist=None):
     full_name = TEAM_TO_ESPN.get(team_short, team_short)
-    plist = annotate_injuries(inj_data.get(full_name, []), full_name)
+    if plist is None:
+        plist = annotate_injuries(inj_data.get(full_name, []), full_name)
     rec_preset, rec_reason = suggest_preset(plist)
 
     if not plist:
@@ -1087,6 +1115,7 @@ b_sync, b_reset = st.columns(2)
 if b_sync.button("🔄 Sync Live Data", use_container_width=True):
     st.cache_data.clear()
     st.session_state["tr_fail_ts"] = 0.0
+    st.session_state.pop("_snap_fail", None)
     st.rerun()
 if b_reset.button("🧹 Reset Simulator", use_container_width=True):
     st.session_state.res = None
@@ -1175,8 +1204,11 @@ with tab_sim:
         w_map = {0.0: "Dome / Calm (0.0)", -1.0: "12–15 mph (-1.0)", -2.5: "16–20 mph (-2.5)", -4.5: "20+ mph / Snow (-4.5)"}
         s_map = {0.20: "Normal Script (+0.20)", 0.35: "Shootout (+0.35)", -0.15: "Run Heavy (-0.15)", -0.25: "Blowout (-0.25)"}
 
-        a_rec_preset, _a_why = suggest_preset(annotate_injuries(inj_data.get(TEAM_TO_ESPN.get(away_t, away_t), []), TEAM_TO_ESPN.get(away_t, away_t)))
-        h_rec_preset, _h_why = suggest_preset(annotate_injuries(inj_data.get(TEAM_TO_ESPN.get(home_t, home_t), []), TEAM_TO_ESPN.get(home_t, home_t)))
+        a_full, h_full = TEAM_TO_ESPN.get(away_t, away_t), TEAM_TO_ESPN.get(home_t, home_t)
+        a_plist = annotate_injuries(inj_data.get(a_full, []), a_full)
+        h_plist = annotate_injuries(inj_data.get(h_full, []), h_full)
+        a_rec_preset, _a_why = suggest_preset(a_plist)
+        h_rec_preset, _h_why = suggest_preset(h_plist)
         all_recs = {
             "wind_sel": wx_info["rec_val"], "corr_sel": s_rec_val,
             "a_inj_sel": a_rec_preset, "h_inj_sel": h_rec_preset
@@ -1221,11 +1253,11 @@ with tab_sim:
         i1, i2 = st.columns(2)
         with i1:
             a_inj_lbl = select_only(st, f"{away_t} Injury", INJ_LABELS, key="a_inj_sel")
-            render_team_injury_box(away_t, inj_data, "a_inj_sel")
+            render_team_injury_box(away_t, inj_data, "a_inj_sel", a_plist)
 
         with i2:
             h_inj_lbl = select_only(st, f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
-            render_team_injury_box(home_t, inj_data, "h_inj_sel")
+            render_team_injury_box(home_t, inj_data, "h_inj_sel", h_plist)
 
         a_net_inj = INJ_OWN[a_inj_lbl] + INJ_OPP[h_inj_lbl]
         h_net_inj = INJ_OWN[h_inj_lbl] + INJ_OPP[a_inj_lbl]
@@ -1240,21 +1272,13 @@ with tab_sim:
             hm = max(3.0, vw * h_veg + (1 - vw) * h_pwr - pace_d * 0.225 + wind / 2.0 + reg_h + h_net_inj)
 
             z1, z2 = rng.standard_normal(n_sims), rng.standard_normal(n_sims)
-            z_away = corr * z1 + np.sqrt(max(0.0, 1.0 - corr**2)) * z2
-            z_home = z1
+            sa, sh = run_game_sim(am, hm, a_sd_eff, h_sd_eff, corr, z1, z2, rng, n_sims)
 
-            sa_reg = map_score_calibrated(am, a_sd_eff, z_away)
-            sh_reg = map_score_calibrated(hm, h_sd_eff, z_home)
-
-            sa = sa_reg.copy()
-            sh = sh_reg.copy()
-            ties = (sa_reg == sh_reg)
-            if np.any(ties):
-                ot_home_prob = 0.5 + np.clip((hm - am) * 0.015, -0.15, 0.15)
-                ot_home_wins = rng.random(n_sims) < ot_home_prob
-                ot_pts = np.where(rng.random(n_sims) < 0.65, 3, 6)
-                sh = np.where(ties & ot_home_wins, sh + ot_pts, sh)
-                sa = np.where(ties & (~ot_home_wins), sa + ot_pts, sa)
+            # Market-only baseline on the SAME draws: removes the engine's built-in shape bias so edges come only from real inputs
+            sa_n, sh_n = run_game_sim(a_veg, h_veg, a_sd, h_sd, corr, z1, z2, rng, n_sims)
+            base_ac, base_ov = cover_over_pcts(sa_n, sh_n, h_sprd, ou_tot)
+            shift_ats = float(np.clip(base_ac - 50.0, -8.0, 8.0))
+            shift_tot = float(np.clip(base_ov - 50.0, -8.0, 8.0))
 
             away_win_pct = float(np.mean(sa > sh) * 100.0)
             home_win_pct = float(np.mean(sh > sa) * 100.0)
@@ -1266,10 +1290,12 @@ with tab_sim:
             ov = np.sum(tot > ou_tot)
             un = np.sum(tot < ou_tot)
 
-            h_cov = hc / max(1, hc + ac) * 100
-            a_cov = ac / max(1, hc + ac) * 100
-            ov_p = ov / max(1, ov + un) * 100
-            un_p = un / max(1, ov + un) * 100
+            raw_a_cov = ac / max(1, hc + ac) * 100
+            raw_ov = ov / max(1, ov + un) * 100
+            a_cov = float(np.clip(raw_a_cov - shift_ats, 0.0, 100.0))
+            h_cov = 100.0 - a_cov
+            ov_p = float(np.clip(raw_ov - shift_tot, 0.0, 100.0))
+            un_p = 100.0 - ov_p
             pa, ph = float(np.mean(sa)), float(np.mean(sh))
             sim_h_sprd = pa - ph
 
@@ -1302,7 +1328,8 @@ with tab_sim:
                 "aw": away_win_pct, "hw": home_win_pct,
                 "aml": prob_to_american(away_win_pct), "hml": prob_to_american(home_win_pct),
                 "ac": a_cov, "hc": h_cov, "ov": ov_p, "un": un_p,
-                "bb": bb, "bp": bp, "edge": edge_vs_be, "tier_num": tier_num, "tr": tr_lbl, "why": why
+                "bb": bb, "bp": bp, "edge": edge_vs_be, "tier_num": tier_num, "tr": tr_lbl, "why": why,
+                "raw_un": 100.0 - raw_ov, "shift_tot": shift_tot, "shift_ats": shift_ats
             }
 
         if st.session_state.res:
@@ -1438,6 +1465,7 @@ with tab_how:
     * **85/15 Market Blend (50/50 Form):** Anchors 85% to Vegas implied totals and 15% to a 50/50 blend of regressed Season (`75% Szn / 25% Venue`) and Last-3-Games TeamRankings efficiency.
     * **Right-Skewed NFL Score Calibration:** Shapes score draws with realistic right-skew and maps onto an expanded NFL key-number table (`16, 19, 21, 23, 26, 27, 30, 34` included) with mean-drift correction.
     * **Smart Injury Routing:** Distinguishes already-priced-in injuries (`QB1 Out — Priced In`, `Def Starters Out — Priced In`) from unpriced late scratches, routing defensive adjustments to the opponent.
+    * **Bias-Corrected Edges:** Every run also simulates a market-only game (no weather, injury, pace or power inputs) on the same random draws. Any lean that baseline shows with no real information (the score shape slightly favors Unders and underdogs) is subtracted from Cover %, Over % and Under %. Edges now come only from your real inputs: weather, game script, injuries, pace and power blend. Moneyline % and projected scores are unchanged.
     * **Overtime Score Propagation:** Resolves regulation ties with simulated OT scores (`+3` FG / `+6` TD) that flow through Moneyline, ATS Cover %, and Over/Under %.
     * **Recommendations Made Easy:** Tap **⚡ Apply All Recommendations** to set Weather, Game Script and both Injury dropdowns at once, or use the **✅ Use recommendation** button under any single card. You can still change any dropdown afterward.
     * **Rain Amount Matters:** A high rain chance alone (`70%+`) keeps the small -1.0 weather deduction, but Game Script only flips to Run Heavy for moderate rainfall (`0.10+ in/hr` averaged over the kickoff window, or a `0.20+` burst) or `15+ mph` effective wind. The card shows the average and peak rain rate in inches/hour.
@@ -1449,13 +1477,3 @@ with tab_how:
     * **Reset:** Reset Simulator clears teams, results, weather, script, injury and roof selections.
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
-
-
-    with st.expander("📋 Copy All App Code", expanded=False):
-        st.caption("Open the code block, then tap the copy icon to copy the entire Python file.")
-        try:
-            with open(__file__, "r", encoding="utf-8") as _source_file:
-                _full_source_text = _source_file.read()
-            st.code(_full_source_text, language="python", line_numbers=False)
-        except Exception as _source_error:
-            st.error(f"Could not load the app source file: {_source_error}")
