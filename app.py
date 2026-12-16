@@ -1,3 +1,9 @@
+# Degen Sim Lab — app v46
+# v46: failed injury/weather feeds are no longer cached (60s retry memory + visible warning); script wording and manual-line note fixed.
+# v45: optional "Use recommendation" buttons restored (no Apply All); neutral-rule banner shortened.
+# v44: ESPN week/odds/final-score feed, Quick-Load slate game, auto line + override reset on team change,
+#      neutral-first defaults (Apply All removed), week badge, copy-able X post,
+#      iPhone-safe CSV drawer, one-tap auto-grade, tightened wind / injury rules. Engine unchanged from v43.
 import streamlit as st
 import numpy as np
 import re
@@ -196,6 +202,24 @@ div[data-baseweb="select"] { cursor: pointer; }
 </style>
 """
 st.markdown(TEAM_LOCK_CSS, unsafe_allow_html=True)
+
+st.markdown("""
+<style>
+.neutral-banner {
+    background-color: #0b2a3a !important;
+    border: 1px solid #1e5a78 !important;
+    border-left: 4px solid #38bdf8 !important;
+    border-radius: 8px;
+    padding: 8px 11px;
+    font-size: 0.76rem;
+    line-height: 1.45;
+    color: #e0f2fe !important;
+    margin: 6px 0 8px 0;
+}
+.neutral-banner b { color: #ffffff !important; }
+.week-badge { color: #7dd3fc !important; font-weight: 700; }
+</style>
+""", unsafe_allow_html=True)
 
 LOCK_JS = """
 <script>
@@ -429,31 +453,155 @@ def load_tr():
         st.session_state["tr_status"] = "stale" if last else "missing"
         return last or {k: None for k in TR_URLS}
 
-@st.cache_data(ttl=1800, show_spinner=False)
-def load_espn_schedule():
-    """Fetches current NFL scoreboard schedule to auto-resolve exact kickoff date & time."""
-    url = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
-    sched = {}
+SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
+PLAYOFF_NAMES = {1: "Wild Card", 2: "Divisional", 3: "Conference Championship", 5: "Super Bowl"}
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _fetch_scoreboard(dates=""):
+    """Raw ESPN scoreboard JSON (free, no key). Raises on failure so a failed call is never cached."""
+    params = {"dates": dates} if dates else None
+    resp = requests.get(SCOREBOARD_URL, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+    resp.raise_for_status()
+    return resp.json()
+
+def _get_scoreboard(dates=""):
+    """Fail-soft wrapper with a 60-second failure memory so a dead feed never slows every rerun."""
+    if _time.time() - st.session_state.get("_sb_fail", 0.0) < 60.0:
+        return {}
     try:
-        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8).json()
-        for ev in r.get("events", []):
-            dt_utc_str = ev.get("date")
-            comps = ev.get("competitions", [{}])[0].get("competitors", [])
-            home_short, away_short = None, None
-            for comp in comps:
-                t_disp = comp.get("team", {}).get("displayName", "")
-                short = ESPN_TO_TEAM.get(t_disp)
-                if comp.get("homeAway") == "home":
-                    home_short = short
-                elif comp.get("homeAway") == "away":
-                    away_short = short
-            if home_short and away_short and dt_utc_str:
-                dt_utc = datetime.fromisoformat(dt_utc_str.replace("Z", "+00:00"))
-                sched[(away_short, home_short)] = dt_utc
-                sched[("HOME_ANY", home_short)] = dt_utc
+        return _fetch_scoreboard(dates)
     except Exception:
-        pass
-    return sched
+        st.session_state["_sb_fail"] = _time.time()
+        return {}
+
+def _week_label(week_n, season_t):
+    try:
+        n = int(week_n)
+    except (TypeError, ValueError):
+        return ""
+    try:
+        t = int(season_t)
+    except (TypeError, ValueError):
+        t = 2
+    if t == 3:
+        return PLAYOFF_NAMES.get(n, f"Playoffs Wk {n}")
+    if t == 1:
+        return f"Preseason Week {n}"
+    return f"Week {n}"
+
+def _parse_odds(comp, home_short, away_short, home_ab, away_ab):
+    """Returns (home_spread, total) from ESPN odds; either may be None if not posted."""
+    odds = comp.get("odds") or []
+    if not odds:
+        return None, None
+    o = odds[0] or {}
+    total = o.get("overUnder")
+    try:
+        total = float(total) if total not in (None, "") else None
+    except (TypeError, ValueError):
+        total = None
+    if total is not None and total <= 0:
+        total = None
+    home_spread = None
+    details = str(o.get("details") or "").strip()
+    if details.upper() in ("EVEN", "PK", "PICK", "PICK'EM", "PICKEM"):
+        home_spread = 0.0
+    else:
+        m = re.match(r"^([A-Za-z]{2,4})\s+([+-]?\d+(?:\.\d+)?)$", details)
+        if m:
+            ab, val = m.group(1).upper(), float(m.group(2))
+            home_names = {home_ab.upper()} | {x.upper() for x in TEAM_ABBRS.get(home_short, [])}
+            away_names = {away_ab.upper()} | {x.upper() for x in TEAM_ABBRS.get(away_short, [])}
+            if ab in home_names:
+                home_spread = val
+            elif ab in away_names:
+                home_spread = -val
+    if home_spread is None:
+        try:
+            spv = abs(float(o.get("spread")))
+        except (TypeError, ValueError):
+            spv = None
+        if spv is not None:
+            if (o.get("homeTeamOdds") or {}).get("favorite"):
+                home_spread = -spv
+            elif (o.get("awayTeamOdds") or {}).get("favorite"):
+                home_spread = spv
+            elif spv == 0:
+                home_spread = 0.0
+    return home_spread, total
+
+def _parse_scoreboard(j):
+    """One pass over the ESPN scoreboard JSON -> (kickoff schedule dict, live slate dict)."""
+    sched, games = {}, []
+    if not isinstance(j, dict):
+        j = {}
+    week_n = (j.get("week") or {}).get("number")
+    season_t = (j.get("season") or {}).get("type")
+    for ev in j.get("events", []) or []:
+        if week_n is None:
+            week_n = (ev.get("week") or {}).get("number")
+        if season_t is None:
+            season_t = (ev.get("season") or {}).get("type")
+        comp = (ev.get("competitions") or [{}])[0]
+        dt_utc_str = ev.get("date")
+        home_short = away_short = None
+        home_ab = away_ab = ""
+        home_score = away_score = None
+        for c in comp.get("competitors", []) or []:
+            tm = c.get("team") or {}
+            short = ESPN_TO_TEAM.get(tm.get("displayName", ""))
+            try:
+                sc = int(float(c.get("score"))) if c.get("score") not in (None, "") else None
+            except (TypeError, ValueError):
+                sc = None
+            if c.get("homeAway") == "home":
+                home_short, home_ab, home_score = short, str(tm.get("abbreviation", "")), sc
+            elif c.get("homeAway") == "away":
+                away_short, away_ab, away_score = short, str(tm.get("abbreviation", "")), sc
+        if not (home_short and away_short and dt_utc_str):
+            continue
+        try:
+            dt_utc = datetime.fromisoformat(dt_utc_str.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        sched[(away_short, home_short)] = dt_utc
+        sched[("HOME_ANY", home_short)] = dt_utc
+        stype = ((comp.get("status") or ev.get("status") or {}).get("type")) or {}
+        h_sprd, tot = _parse_odds(comp, home_short, away_short, home_ab, away_ab)
+        games.append({
+            "away": away_short, "home": home_short, "dt": dt_utc,
+            "home_spread": h_sprd, "total": tot,
+            "completed": bool(stype.get("completed")), "state": str(stype.get("state", "")),
+            "away_score": away_score, "home_score": home_score,
+        })
+    games.sort(key=lambda g: g["dt"])
+    return sched, {"label": _week_label(week_n, season_t), "games": games}
+
+def load_espn_schedule():
+    """Kickoff date/time lookup (same ESPN call as the slate)."""
+    return _parse_scoreboard(_get_scoreboard(""))[0]
+
+def load_espn_slate():
+    """Live NFL week label, per-game lines (home spread / total) and final scores."""
+    return _parse_scoreboard(_get_scoreboard(""))[1]
+
+def load_final_scores(dates):
+    """Final scores for completed games on the given dates (and the next day, for late kickoffs)."""
+    finals, reached, seen = {}, False, set()
+    for d in dates:
+        for dd in (d, d + timedelta(days=1)):
+            key = dd.strftime("%Y%m%d")
+            if key in seen:
+                continue
+            seen.add(key)
+            j = _get_scoreboard(key)
+            if not j:
+                continue
+            reached = True
+            for g in _parse_scoreboard(j)[1]["games"]:
+                if g["completed"] and g["away_score"] is not None and g["home_score"] is not None:
+                    finals[(g["away"], g["home"])] = (g["away_score"], g["home_score"])
+    return finals, reached
 
 def get_auto_kickoff_stadium_dt(away_t, home_t, sched):
     """Resolves kickoff date & hour in the home stadium's local timezone automatically."""
@@ -480,7 +628,7 @@ def get_auto_kickoff_stadium_dt(away_t, home_t, sched):
     return target_d, default_t, stadium_tz_str, False
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
+def _load_kickoff_weather_cached(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
     """Fetches hourly forecast at the home stadium's coordinates & local timezone for the kickoff window."""
     venue, is_dome, lat, lon, stadium_tz_str = TEAM_COORDS.get(
         home_t, (home_t, False, 39.0, -94.5, "America/New_York")
@@ -519,6 +667,8 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
             f"&start_date={date_str}&end_date={date_str}"
         )
         r = requests.get(u, timeout=8).json()
+        if r.get("error"):
+            raise RuntimeError("forecast service error")
         hourly = r.get("hourly", {})
         times = hourly.get("time", [])
 
@@ -563,7 +713,7 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
         if max_precip > 0:
             cond_summary += f" ({avg_precip:.2f} in/hr avg, peak {max_precip:.2f})"
 
-        if eff_wind >= 20.0 or (is_wintry_or_heavy and avg_temp <= 34.0):
+        if avg_wind >= 20.0 or (is_wintry_or_heavy and avg_temp <= 34.0):
             return {
                 "venue": venue, "is_dome": False, "kickoff_display": kickoff_display, "tz_abbr": s_abbr,
                 "rec_val": -4.5, "rec_lbl": "20+ mph / Snow (-4.5)",
@@ -616,34 +766,66 @@ def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
                 "wx_reason_short": ""
             }
     except Exception:
-        return {
-            "venue": venue, "is_dome": False, "kickoff_display": kickoff_display, "tz_abbr": s_abbr,
-            "rec_val": 0.0, "rec_lbl": "Dome / Calm (0.0)",
-            "why": "Weather feed unavailable — verify pregame stadium wind.",
-            "severe_weather": False, "wind_impact": False,
-            "wx_reason_short": ""
-        }
+        raise  # never cache a failed forecast; load_kickoff_weather() handles the fallback
+
+def load_kickoff_weather(home_t, game_date_iso, kickoff_hhmm, roof_open=False):
+    """Fail-soft wrapper: a failed forecast shows a verify-pregame note and is retried after 60 seconds."""
+    venue, is_dome, lat, lon, stadium_tz_str = TEAM_COORDS.get(
+        home_t, (home_t, False, 39.0, -94.5, "America/New_York")
+    )
+    outdoors = (not is_dome) or (roof_open and home_t in RETRACTABLE_ROOFS)
+    if (not outdoors) or (_time.time() - st.session_state.get("_wx_fail", 0.0) >= 60.0):
+        try:
+            return _load_kickoff_weather_cached(home_t, game_date_iso, kickoff_hhmm, roof_open)
+        except Exception:
+            st.session_state["_wx_fail"] = _time.time()
+    if is_dome and roof_open and home_t in RETRACTABLE_ROOFS:
+        venue = venue.replace(" (Dome)", "") + " (Roof Open)"
+    y, m, d = map(int, game_date_iso.split("-"))
+    hh, mm = map(int, kickoff_hhmm.split(":"))
+    dt_stadium = datetime(y, m, d, hh, mm, tzinfo=ZoneInfo(stadium_tz_str))
+    s_abbr = TZ_SHORT.get(stadium_tz_str, dt_stadium.tzname() or "Local")
+    return {
+        "venue": venue, "is_dome": False,
+        "kickoff_display": f"{dt_stadium.strftime('%a %b %d · %I:%M %p')} {s_abbr}", "tz_abbr": s_abbr,
+        "rec_val": 0.0, "rec_lbl": "Dome / Calm (0.0)",
+        "why": "Weather feed unavailable — verify pregame stadium wind.",
+        "severe_weather": False, "wind_impact": False,
+        "wx_reason_short": ""
+    }
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def load_espn_injuries():
+def _fetch_injuries():
+    """ESPN injury report. Raises on any failure (or an empty feed) so a bad result is never cached."""
     url = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/injuries"
+    resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+    resp.raise_for_status()
+    r = resp.json()
     data = {}
-    try:
-        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10).json()
-        for team_obj in r.get("injuries", []):
-            t_name = team_obj.get("displayName", "")
-            items = []
-            for inj in team_obj.get("injuries", []):
-                status = str(inj.get("status", "")).strip()
-                if status.lower() in ["out", "doubtful", "questionable"]:
-                    ath = inj.get("athlete", {})
-                    name = ath.get("shortName") or ath.get("displayName", "Unknown")
-                    pos = ath.get("position", {}).get("abbreviation", "")
-                    items.append({"name": name, "pos": pos, "status": status, "id": ath.get("id"), "date": str(inj.get("date", ""))})
-            data[t_name] = items
-    except Exception:
-        pass
+    for team_obj in r.get("injuries", []):
+        t_name = team_obj.get("displayName", "")
+        items = []
+        for inj in team_obj.get("injuries", []):
+            status = str(inj.get("status", "")).strip()
+            if status.lower() in ["out", "doubtful", "questionable"]:
+                ath = inj.get("athlete", {})
+                name = ath.get("shortName") or ath.get("displayName", "Unknown")
+                pos = ath.get("position", {}).get("abbreviation", "")
+                items.append({"name": name, "pos": pos, "status": status, "id": ath.get("id"), "date": str(inj.get("date", ""))})
+        data[t_name] = items
+    if not data:
+        raise ValueError("empty injury feed")
     return data
+
+def load_espn_injuries():
+    """Fail-soft wrapper: returns {} on failure, remembers the failure for 60 seconds so reruns stay fast."""
+    if _time.time() - st.session_state.get("_inj_fail", 0.0) < 60.0:
+        return {}
+    try:
+        return _fetch_injuries()
+    except Exception:
+        st.session_state["_inj_fail"] = _time.time()
+        return {}
 
 TEAM_ABBRS = {
     "Arizona": ["ARI"], "Atlanta": ["ATL"], "Baltimore": ["BAL"], "Buffalo": ["BUF"], "Carolina": ["CAR"],
@@ -722,7 +904,7 @@ def _role_from_share(share):
     return "starter" if share >= 60 else ("rotation" if share >= 30 else "depth")
 
 def annotate_injuries(plist, team_full=""):
-    """Tags each Out/Doubtful player: long (4+ missed games / no snaps), recent (1-3), new (played last game), plus snap-share role."""
+    """Tags each Out/Doubtful player: long (2+ missed games / no snaps), recent (1 missed game), new (played last game), plus snap-share role."""
     out = []
     short_team = ESPN_TO_TEAM.get(team_full, team_full)
     abbrs = TEAM_ABBRS.get(short_team, [])
@@ -748,7 +930,7 @@ def annotate_injuries(plist, team_full=""):
             else:
                 q["games"], q["missed"], q["share"] = prof["games"], prof["missed"], prof["share"]
                 q["role"] = _role_from_share(prof["share"])
-                if prof["games"] == 0 or prof["missed"] >= 4:
+                if prof["games"] == 0 or prof["missed"] >= LONG_TERM_MISSED:
                     q["avail"] = "long"
                 elif prof["missed"] >= 1:
                     q["avail"] = "recent"
@@ -757,7 +939,7 @@ def annotate_injuries(plist, team_full=""):
         out.append(q)
     return out
 
-def get_script_rec(h_sprd, ou_tot, pace_d, wx_info, inj_net=0.0):
+def _script_rec_core(h_sprd, ou_tot, pace_d, wx_info, inj_net=0.0):
     """Analyzes Vegas line, team pace, AND stadium kickoff weather/rain to recommend Game Script correlation."""
     abs_sprd = abs(h_sprd)
     if wx_info.get("severe_weather"):
@@ -774,8 +956,23 @@ def get_script_rec(h_sprd, ou_tot, pace_d, wx_info, inj_net=0.0):
             return -0.15, "Run Heavy (-0.15)", f"Wet turf / {wx_desc} increases ball-security risk & favors ground-heavy script."
         return -0.15, "Run Heavy (-0.15)", f"Strong dry wind ({wx_desc}) limits the deep passing game & favors a ground-heavy script."
     if ou_tot <= 41.5 or pace_d >= 0.6:
-        return -0.15, "Run Heavy (-0.15)", f"Low total ({ou_tot}) / slow pace ({pace_d:+.2f}s) — ball-control script."
+        _bits = []
+        if ou_tot <= 41.5:
+            _bits.append(f"low total ({ou_tot})")
+        if pace_d >= 0.6:
+            _bits.append(f"slow pace ({pace_d:+.2f}s)")
+        return -0.15, "Run Heavy (-0.15)", f"{' + '.join(_bits).capitalize()} — ball-control script."
     return 0.20, "Normal Script (+0.20)", f"Balanced line ({abs_sprd:.1f} sprd / {ou_tot} O/U) & clean conditions — standard correlation."
+
+LONG_TERM_MISSED = 2   # missed this many straight games = already reflected in Last-3 stats and the line
+LOW_TOTAL_GUARD = 41.5  # totals at/below this already price in weather and ball-control scripts
+
+def get_script_rec(h_sprd, ou_tot, pace_d, wx_info, inj_net=0.0):
+    """Game-script recommendation plus a low-total double-count note."""
+    val, lbl, why = _script_rec_core(h_sprd, ou_tot, pace_d, wx_info, inj_net)
+    if ou_tot <= LOW_TOTAL_GUARD and (wx_info.get("severe_weather") or wx_info.get("wind_impact")):
+        why += f" Total is already low ({ou_tot}) — the line likely prices in this weather, so don't stack extra deductions."
+    return val, lbl, why
 
 OL_POS = ["OL", "OT", "OG", "C", "LT", "RT", "LG", "RG", "T", "G"]
 SKILL_POS = ["WR", "RB", "TE", "FB"]
@@ -848,8 +1045,14 @@ def suggest_preset(inj_list):
     if not inj_list:
         return _suggest_core(inj_list)
     is_out = lambda p: p["status"].lower() in ["out", "doubtful"]
+    qb_out = [p for p in inj_list if is_out(p) and p.get("pos") == "QB"
+              and (p.get("role") in ("starter", "rotation") or p.get("share") is None)]
+    if qb_out:
+        return ("QB1 Out — Priced In (0.0 | +15% SD)",
+                f"QB {qb_out[0]['name']} is out, so a backup QB starts. The line already reflects the downgrade — "
+                f"use this option only for the +15% variance. Pick Late Scratch only if the news broke after the line.")
     long_out = [p for p in inj_list if is_out(p) and p.get("avail") == "long"]
-    depth_out = [p for p in inj_list if is_out(p) and p.get("avail") in ("new", "recent") and p.get("role") == "depth"]
+    depth_out = [p for p in inj_list if is_out(p) and p.get("role") == "depth" and p.get("avail") != "long"]
     recent_out = [p for p in inj_list if is_out(p) and p.get("avail") == "recent" and p.get("role") != "depth"]
     unknown_out = [p for p in inj_list if is_out(p) and p.get("avail") == "unknown"]
     ignored_ids = {id(p) for p in long_out + depth_out}
@@ -880,10 +1083,6 @@ def suggest_preset(inj_list):
 def _apply_injury_rec(sel_key, preset):
     st.session_state[sel_key] = preset
 
-def _apply_many(vals):
-    for k, val in vals.items():
-        st.session_state[k] = val
-
 def render_team_injury_box(team_short, inj_data, sel_key=None, plist=None):
     full_name = TEAM_TO_ESPN.get(team_short, team_short)
     if plist is None:
@@ -910,16 +1109,16 @@ def render_team_injury_box(team_short, inj_data, sel_key=None, plist=None):
         f"<div class='live-card'>"
         f"<div class='live-card-hdr'>🏥 {team_short} Live Injury Report</div>"
         f"<div class='live-body'>{body}</div>"
-        f"<span class='live-pick'>💡 Recommended: {rec_preset}</span> <span class='live-body'>— {rec_reason}</span>"
+        f"<span class='live-pick'>💡 Suggested (optional): {rec_preset}</span> <span class='live-body'>— {rec_reason}</span>"
         f"</div>"
     )
     st.markdown(html, unsafe_allow_html=True)
     if sel_key and st.session_state.get(sel_key, "Healthy (0.0)") != rec_preset:
-        st.button("✅ Use recommendation", key=f"use_rec_{sel_key}", on_click=_apply_injury_rec,
+        st.button("✅ Use recommendation (optional)", key=f"use_rec_{sel_key}", on_click=_apply_injury_rec,
                   args=(sel_key, rec_preset), use_container_width=True)
     if any(p.get("avail") == "unknown" for p in plist):
         _why = next((p.get("why_unknown") for p in plist if p.get("avail") == "unknown"), "")
-        st.caption(f"Couldn't verify a player's snap history ({_why}) — if it's been weeks, pick “Long-Term Out — Already in Stats (0.0)”.")
+        st.caption(f"Couldn't verify a player's snap history ({_why}) — if it's been weeks, leave Healthy (0.0) — it's likely already in the line.")
 
 def get_metrics(tr, away, home, ou_tot):
     ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
@@ -961,13 +1160,14 @@ def get_metrics(tr, away, home, ou_tot):
 
 # ===================== GAMELOG ENGINE (v24) =====================
 LOG_COLS = [
-    "ID", "Game Date", "Matchup", "Away", "Home", "Favorite", "Home Spread", "Vegas Total",
+    "ID", "Game Date", "Week", "Matchup", "Away", "Home", "Favorite", "Home Spread", "Vegas Total",
     "Sim Away Score", "Sim Home Score", "Sim Spread", "Sim Total",
     "Away Win %", "Home Win %", "ML Pick", "ML Fair Odds",
     "Away Cover %", "Home Cover %", "Over %", "Under %",
     "Spread Side", "Spread Pick", "Spread Pick %", "Spread Tier",
     "Total Side", "Total Pick", "Total Pick %", "Total Tier",
     "Best Play", "Best Tier",
+    "Wind Setting", "Script Setting", "Away Injury", "Home Injury",
     "Final Away", "Final Home", "ML Result", "Spread Result", "Total Result",
     "Status", "Logged At"
 ]
@@ -994,6 +1194,7 @@ def build_log_row(r, game_date):
     return {
         "ID": f"{game_date}|{r['at']}@{r['ht']}",
         "Game Date": game_date,
+        "Week": r.get("week", ""),
         "Matchup": f"{r['at']} @ {r['ht']}",
         "Away": r["at"], "Home": r["ht"], "Favorite": fav,
         "Home Spread": r["hs"], "Vegas Total": r["ou"],
@@ -1006,6 +1207,8 @@ def build_log_row(r, game_date):
         "Spread Side": sp_side, "Spread Pick": sp_pick, "Spread Pick %": round(sp_pct, 1), "Spread Tier": _tier_of(sp_pct),
         "Total Side": tt_side, "Total Pick": tt_pick, "Total Pick %": round(tt_pct, 1), "Total Tier": _tier_of(tt_pct),
         "Best Play": r["bb"], "Best Tier": r["tier_num"],
+        "Wind Setting": r.get("ctx_wind", ""), "Script Setting": r.get("ctx_script", ""),
+        "Away Injury": r.get("ctx_a_inj", ""), "Home Injury": r.get("ctx_h_inj", ""),
         "Final Away": None, "Final Home": None,
         "ML Result": "", "Spread Result": "", "Total Result": "",
         "Status": "Pending", "Logged At": datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -1050,6 +1253,9 @@ def _tier_record(df, t):
                 p += rw[rc] == "PUSH"
     return int(h), int(m), int(p)
 
+def _txt(v):
+    return "" if (v is None or (not isinstance(v, str) and pd.isna(v))) else str(v)
+
 def render_log_card(rw):
     graded = rw["Status"] == "Graded"
     status = "<span class='res-badge res-hit'>GRADED</span>" if graded else "<span class='res-badge res-pend'>PENDING</span>"
@@ -1057,12 +1263,19 @@ def render_log_card(rw):
     if graded:
         final = (f"<div class='lg-final'>🏁 Final: <b>{rw['Away']} {int(float(rw['Final Away']))}</b> – "
                  f"<b>{rw['Home']} {int(float(rw['Final Home']))}</b></div>")
+    ctx_bits = [_txt(rw.get("Wind Setting")), _txt(rw.get("Script Setting")),
+                _txt(rw.get("Away Injury")), _txt(rw.get("Home Injury"))]
+    inputs_line = ""
+    if any(ctx_bits):
+        inputs_line = (f"<div class='lg-sub'>🧪 Inputs: wind {ctx_bits[0] or '—'} · script {ctx_bits[1] or '—'} · "
+                       f"{rw['Away']} {ctx_bits[2] or '—'} · {rw['Home']} {ctx_bits[3] or '—'}</div>")
     html = (
         f"<div class='lg-card'>"
-        f"<div class='lg-top'><div><div class='lg-date'>📅 {rw['Game Date']}</div>"
+        f"<div class='lg-top'><div><div class='lg-date'>📅 {rw['Game Date']}{(' · ' + _txt(rw.get('Week'))) if _txt(rw.get('Week')) else ''}</div>"
         f"<div class='lg-match'>{rw['Matchup']}</div></div><div>{status}</div></div>"
         f"<div class='lg-fav'>⭐ Favorite: <b>{rw['Favorite']}</b> · Total <b>{rw['Vegas Total']}</b></div>"
         f"{final}"
+        f"{inputs_line}"
         f"<div class='lg-grid'>"
         f"<div class='lg-cell'><div class='lg-lbl'>Sim Score</div><div class='lg-val'>{rw['Sim Away Score']} – {rw['Sim Home Score']}</div></div>"
         f"<div class='lg-cell'><div class='lg-lbl'>Sim Spread (Home)</div><div class='lg-val'>{float(rw['Sim Spread']):+.1f}</div><div class='lg-sub'>Vegas {float(rw['Home Spread']):+.1f}</div></div>"
@@ -1109,23 +1322,132 @@ LOG_CSS = """
 </style>
 """
 
+# ===================== v44 HELPERS: LINES, SLATE, AUTO-GRADE, X POST =====================
+DEFAULT_SPREAD, DEFAULT_TOTAL = 0.0, 44.5
+NEUTRAL_INJ = "Healthy (0.0)"
+PT_ZONE = ZoneInfo("America/Los_Angeles")
+
+def _slate_label(g):
+    hs = g.get("home_spread")
+    if hs is None:
+        fav = "line n/a"
+    elif hs < 0:
+        fav = f"{g['home']} {hs:+.1f}"
+    elif hs > 0:
+        fav = f"{g['away']} {-hs:+.1f}"
+    else:
+        fav = "PK"
+    tot = f"O/U {g['total']:.1f}" if g.get("total") is not None else "O/U n/a"
+    ko = g["dt"].astimezone(PT_ZONE).strftime("%a %I:%M %p").replace(" 0", " ")
+    tail = f"FINAL {g['away_score']}-{g['home_score']}" if g.get("completed") else f"{fav} | {tot}"
+    return f"{g['away']} @ {g['home']} · {ko} PT · {tail}"
+
+def _set_lines(away, home):
+    """Fills Home Spread / Total from the ESPN slate if posted; otherwise resets to the manual defaults."""
+    g = st.session_state.get("_slate_games", {}).get(f"{away}@{home}")
+    hs = g.get("home_spread") if g else None
+    tt = g.get("total") if g else None
+    spr = float(hs) if hs is not None else DEFAULT_SPREAD
+    tot = float(tt) if tt is not None else DEFAULT_TOTAL
+    st.session_state["spr_in"] = spr
+    st.session_state["tot_in"] = tot
+    both = hs is not None and tt is not None
+    st.session_state["line_src"] = "espn" if both else "manual"
+    st.session_state["_line_loaded"] = (spr, tot) if both else None
+
+def _reset_for_matchup(away, home):
+    """Clears the previous result and every situational override, then loads the new matchup's line."""
+    st.session_state["res"] = None
+    st.session_state["wind_sel"] = 0.0
+    st.session_state["corr_sel"] = 0.20
+    st.session_state["a_inj_sel"] = NEUTRAL_INJ
+    st.session_state["h_inj_sel"] = NEUTRAL_INJ
+    st.session_state["roof_sel"] = "Closed"
+    _set_lines(away, home)
+
+def _on_team_change():
+    a, h = st.session_state.get("away_sel"), st.session_state.get("home_sel")
+    st.session_state["slate_sel"] = None
+    if a and h and a != h:
+        _reset_for_matchup(a, h)
+    else:
+        st.session_state["res"] = None
+
+def _on_slate_change():
+    g = st.session_state.get("_slate_games", {}).get(st.session_state.get("slate_sel"))
+    if not g:
+        return
+    st.session_state["away_sel"] = g["away"]
+    st.session_state["home_sel"] = g["home"]
+    _reset_for_matchup(g["away"], g["home"])
+
+def auto_grade_pending():
+    """Grades every Pending GameLog row whose game is final on ESPN. Returns (graded, still_pending, feed_reached)."""
+    gl = st.session_state.gamelog
+    pend = gl[gl["Status"] == "Pending"]
+    if pend.empty:
+        return 0, 0, True
+    dates = []
+    for d in sorted({str(x) for x in pend["Game Date"]}):
+        try:
+            dates.append(datetime.strptime(d, "%Y-%m-%d").date())
+        except ValueError:
+            continue
+    finals, reached = load_final_scores(dates)
+    done = 0
+    for ix, rw in pend.iterrows():
+        f = finals.get((rw["Away"], rw["Home"]))
+        if f is None:
+            continue
+        ml_r, sp_r, tt_r = grade_log_row(rw, int(f[0]), int(f[1]))
+        st.session_state.gamelog.loc[ix, ["Final Away", "Final Home", "ML Result", "Spread Result", "Total Result", "Status"]] = [
+            int(f[0]), int(f[1]), ml_r, sp_r, tt_r, "Graded"
+        ]
+        done += 1
+    return done, len(pend) - done, reached
+
+def _x_len(text):
+    """Approximate X weighted length (emoji count double)."""
+    return sum(2 if ord(ch) >= 0x1F000 else 1 for ch in text)
+
+def build_tweet(r, week_label=""):
+    """Copy-ready post, kept under 280 characters."""
+    head = f"🏈 {r['at']} @ {r['ht']}" + (f" · NFL {week_label}" if week_label else "")
+    proj = f"Proj: {r['at']} {r['pa']:.1f} – {r['ht']} {r['ph']:.1f}"
+    model = f"Model line: {r['ht']} {r['ps']:+.1f} (Vegas {r['hs']:+.1f}) | Total {r['pt']:.1f} (O/U {r['ou']})"
+    if r["tier_num"] == 3:
+        play = f"🎯 Official play: PASS (best lean {r['bb']} {r['bp']:.1f}%, edge {r['edge']:+.1f}% vs 52.4% BE)"
+    else:
+        play = f"🎯 {r['bb']} — {r['bp']:.1f}% win prob · Tier {r['tier_num']} · edge {r['edge']:+.1f}% vs 52.4% BE"
+    for tail in ("\n#NFL #DegenSimLab", ""):
+        post = "\n".join([head, proj, model, play]) + tail
+        if _x_len(post) <= 280:
+            return post
+    post = "\n".join([head.split(" · ")[0], proj, model.split(" | ")[0], play])
+    return post if _x_len(post) <= 280 else play
+
+def _banner_html(week_badge=""):
+    badge = f" · <span class='week-badge'>{week_badge}</span>" if week_badge else ""
+    return ("<div class='lab-banner'>"
+            "<div class='lab-title'>🏈 Degen Sim Lab</div>"
+            f"<div class='lab-sub'>10,000-Trial Calibrated NFL Monte Carlo Engine{badge}</div>"
+            "</div>")
+
 if "gamelog" not in st.session_state or list(st.session_state.gamelog.columns) != LOG_COLS:
     st.session_state.gamelog = pd.DataFrame(columns=LOG_COLS)
 st.session_state.setdefault("res", None)
 
 # Compact Mobile-Friendly Header Banner + Visible Sync & Reset Buttons
-st.markdown(
-    "<div class='lab-banner'>"
-    "<div class='lab-title'>🏈 Degen Sim Lab</div>"
-    "<div class='lab-sub'>10,000-Trial Calibrated NFL Monte Carlo Engine</div>"
-    "</div>",
-    unsafe_allow_html=True
-)
+banner_ph = st.empty()
+banner_ph.markdown(_banner_html(), unsafe_allow_html=True)
 b_sync, b_reset = st.columns(2)
 if b_sync.button("🔄 Sync Live Data", use_container_width=True):
     st.cache_data.clear()
     st.session_state["tr_fail_ts"] = 0.0
     st.session_state.pop("_snap_fail", None)
+    st.session_state.pop("_sb_fail", None)
+    st.session_state.pop("_inj_fail", None)
+    st.session_state.pop("_wx_fail", None)
     st.rerun()
 if b_reset.button("🧹 Reset Simulator", use_container_width=True):
     st.session_state.res = None
@@ -1136,6 +1458,11 @@ if b_reset.button("🧹 Reset Simulator", use_container_width=True):
     st.session_state["a_inj_sel"] = "Healthy (0.0)"
     st.session_state["h_inj_sel"] = "Healthy (0.0)"
     st.session_state["roof_sel"] = "Closed"
+    st.session_state["slate_sel"] = None
+    st.session_state["spr_in"] = DEFAULT_SPREAD
+    st.session_state["tot_in"] = DEFAULT_TOTAL
+    st.session_state["line_src"] = "manual"
+    st.session_state["_line_loaded"] = None
     st.rerun()
 
 tab_sim, tab_log, tab_how = st.tabs(["🎯 Simulate", "📒 GameLog", "ℹ️ How It Works"])
@@ -1145,6 +1472,15 @@ with tab_sim:
         tr = load_tr()
         inj_data = load_espn_injuries()
         sched = load_espn_schedule()
+        slate = load_espn_slate()
+
+    if not inj_data:
+        st.warning("⚠️ Injury feed unavailable right now — injury cards can't be trusted. Tap Sync Live Data to retry.")
+
+    week_label = slate.get("label", "")
+    week_badge = f"NFL {week_label}" if week_label else ""
+    st.session_state["_slate_games"] = {f"{g['away']}@{g['home']}": g for g in slate.get("games", [])}
+    banner_ph.markdown(_banner_html(week_badge), unsafe_allow_html=True)
 
     _tr_status = st.session_state.get("tr_status", "live")
     if _tr_status == "missing":
@@ -1152,9 +1488,25 @@ with tab_sim:
     elif _tr_status == "stale":
         st.info("ℹ️ Live TeamRankings refresh failed — using the last successfully loaded data. Tap Sync Live Data to retry.")
 
+    _slate_keys = list(st.session_state["_slate_games"].keys())
+    if _slate_keys:
+        if st.session_state.get("slate_sel") not in _slate_keys:
+            st.session_state["slate_sel"] = None
+        _slate_lbls = {k: _slate_label(st.session_state["_slate_games"][k]) for k in _slate_keys}
+        select_only(st, "⚡ Quick-Load Live Slate Game", _slate_keys, index=None,
+                    placeholder="Optional: pick a game to auto-fill teams & line",
+                    format_func=lambda k: _slate_lbls[k], key="slate_sel", on_change=_on_slate_change)
+
+    # If a game had no ESPN line yet, pick it up automatically once ESPN posts it (never overwrites typed numbers)
+    _sa, _sh = st.session_state.get("away_sel"), st.session_state.get("home_sel")
+    if (_sa and _sh and _sa != _sh and st.session_state.get("line_src", "manual") == "manual"
+            and st.session_state.get("spr_in", DEFAULT_SPREAD) == DEFAULT_SPREAD
+            and st.session_state.get("tot_in", DEFAULT_TOTAL) == DEFAULT_TOTAL):
+        _set_lines(_sa, _sh)
+
     c1, c2 = st.columns(2)
-    away_t = select_only(c1, "Away Team", TEAMS, index=None, placeholder="Please Select Away Team", key="away_sel")
-    home_t = select_only(c2, "Home Team", TEAMS, index=None, placeholder="Please Select Home Team", key="home_sel")
+    away_t = select_only(c1, "Away Team", TEAMS, index=None, placeholder="Please Select Away Team", key="away_sel", on_change=_on_team_change)
+    home_t = select_only(c2, "Home Team", TEAMS, index=None, placeholder="Please Select Home Team", key="home_sel", on_change=_on_team_change)
     components.html(LOCK_JS, height=0)
 
     if away_t is None or home_t is None:
@@ -1164,8 +1516,22 @@ with tab_sim:
     else:
 
         c3, c4 = st.columns(2)
-        h_sprd = c3.number_input("Home Team Spread", value=4.5, step=0.5, format="%.1f")
-        ou_tot = c4.number_input("Game Total (O/U)", value=39.5, step=0.5, format="%.1f")
+        st.session_state.setdefault("spr_in", DEFAULT_SPREAD)
+        st.session_state.setdefault("tot_in", DEFAULT_TOTAL)
+        h_sprd = c3.number_input("Home Team Spread", step=0.5, format="%.1f", key="spr_in")
+        ou_tot = c4.number_input("Game Total (O/U)", step=0.5, format="%.1f", key="tot_in")
+        _loaded = st.session_state.get("_line_loaded")
+        if st.session_state.get("line_src") == "espn" and _loaded:
+            if (float(h_sprd), float(ou_tot)) == _loaded:
+                st.caption(f"📡 Live ESPN line loaded (home {h_sprd:+.1f} · O/U {ou_tot:.1f}) — still editable.")
+            else:
+                st.caption(f"✏️ Edited — ESPN had home {_loaded[0]:+.1f} · O/U {_loaded[1]:.1f}.")
+        elif not st.session_state["_slate_games"]:
+            st.caption("✍️ Manual line — ESPN's schedule/odds couldn't be loaded. Enter the spread and total, or tap Sync Live Data to retry.")
+        elif f"{away_t}@{home_t}" not in st.session_state["_slate_games"]:
+            st.caption("✍️ Manual line — this matchup isn't on ESPN's current slate. Enter the spread and total.")
+        else:
+            st.caption("✍️ Manual line — ESPN hasn't posted odds for this game yet. Enter or edit the spread and total.")
 
         ok, a_pwr, h_pwr, a_sd, h_sd, pace_d, reg_a, reg_h = get_metrics(tr, away_t, home_t, ou_tot)
 
@@ -1197,6 +1563,7 @@ with tab_sim:
         # Pinned Info Strip containing Matchup Line, Power Ratings, Pace, and Kickoff Date/Time/TZ
         st.markdown(
             f"<div class='pinned-strip'>"
+            f"{('🏈 <b>' + week_badge + '</b> · ') if week_badge else ''}"
             f"📌 <b>{fav_txt}</b> · <b>85% Vegas / 15% Power (50/50 Szn+L3)</b> · "
             f"{away_t} Pwr <span class='pinned-code'>{a_pwr}</span> (SD <span class='pinned-code'>{a_sd}</span>) | "
             f"{home_t} Pwr <span class='pinned-code'>{h_pwr}</span> (SD <span class='pinned-code'>{h_sd}</span>) | "
@@ -1220,31 +1587,32 @@ with tab_sim:
         h_rec_preset, _h_why = suggest_preset(h_plist)
         _inj_net = INJ_OWN[a_rec_preset] + INJ_OWN[h_rec_preset] + INJ_OPP[a_rec_preset] + INJ_OPP[h_rec_preset]
         s_rec_val, s_rec_lbl, s_rec_why = get_script_rec(h_sprd, ou_tot, pace_d, wx_info, _inj_net)
-        all_recs = {
-            "wind_sel": wx_info["rec_val"], "corr_sel": s_rec_val,
-            "a_inj_sel": a_rec_preset, "h_inj_sel": h_rec_preset
-        }
-        rec_defaults = {"wind_sel": 0.0, "corr_sel": 0.20, "a_inj_sel": "Healthy (0.0)", "h_inj_sel": "Healthy (0.0)"}
-        if all(st.session_state.get(k, rec_defaults[k]) == val for k, val in all_recs.items()):
-            st.caption("✅ All recommendations applied — you can still change any dropdown.")
-        else:
-            st.button("⚡ Apply All Recommendations", key="apply_all_recs", on_click=_apply_many,
-                      args=(all_recs,), use_container_width=True, type="primary")
 
-        # Clean V18 2x2 Grid Layout with each Live Recommendation Card directly below its associated dropdown
+        _wx_why = wx_info["why"]
+        if ou_tot <= LOW_TOTAL_GUARD and wx_info["rec_val"] < 0:
+            _wx_why += f" Total is already low ({ou_tot}) — the line likely prices this in, so don't stack extra deductions."
+
+        st.markdown(
+            "<div class='neutral-banner'>🛡️ <b>Neutral first:</b> most weather, injury and script info is already in the Vegas line. "
+            "Leave these neutral and only adjust for breaking news the line hasn't absorbed. "
+            "Backup QB starting? Use <b>QB1 Out — Priced In (0.0 | +15% SD)</b>.</div>",
+            unsafe_allow_html=True
+        )
+
+        # Clean V18 2x2 Grid Layout with each read-only scouting card directly below its associated dropdown
         w1, w2 = st.columns(2)
         with w1:
             wind = select_only(st, "Weather / Wind", list(w_map.keys()), format_func=lambda x: w_map[x], key="wind_sel")
             st.markdown(
                 f"<div class='live-card'>"
                 f"<div class='live-card-hdr'>🌤️ Kickoff Forecast ({wx_info['tz_abbr']})</div>"
-                f"<div class='live-body'>{wx_info['why']}</div>"
-                f"<span class='live-pick'>💡 Recommended: {wx_info['rec_lbl']}</span>"
+                f"<div class='live-body'>{_wx_why}</div>"
+                f"<span class='live-pick'>💡 Suggested (optional): {wx_info['rec_lbl']}</span>"
                 f"</div>",
                 unsafe_allow_html=True
             )
             if st.session_state.get("wind_sel", 0.0) != wx_info["rec_val"]:
-                st.button("✅ Use recommendation", key="use_rec_wind", on_click=_apply_injury_rec,
+                st.button("✅ Use recommendation (optional)", key="use_rec_wind", on_click=_apply_injury_rec,
                           args=("wind_sel", wx_info["rec_val"]), use_container_width=True)
 
         with w2:
@@ -1253,12 +1621,12 @@ with tab_sim:
                 f"<div class='live-card'>"
                 f"<div class='live-card-hdr'>📋 Game Script & Weather Impact</div>"
                 f"<div class='live-body'>{s_rec_why}</div>"
-                f"<span class='live-pick'>💡 Recommended: {s_rec_lbl}</span>"
+                f"<span class='live-pick'>💡 Suggested (optional): {s_rec_lbl}</span>"
                 f"</div>",
                 unsafe_allow_html=True
             )
             if st.session_state.get("corr_sel", 0.20) != s_rec_val:
-                st.button("✅ Use recommendation", key="use_rec_corr", on_click=_apply_injury_rec,
+                st.button("✅ Use recommendation (optional)", key="use_rec_corr", on_click=_apply_injury_rec,
                           args=("corr_sel", s_rec_val), use_container_width=True)
 
         i1, i2 = st.columns(2)
@@ -1270,6 +1638,7 @@ with tab_sim:
             h_inj_lbl = select_only(st, f"{home_t} Injury", INJ_LABELS, key="h_inj_sel")
             render_team_injury_box(home_t, inj_data, "h_inj_sel", h_plist)
 
+        week_for_game = week_label if f"{away_t}@{home_t}" in st.session_state["_slate_games"] else ""
         a_net_inj = INJ_OWN[a_inj_lbl] + INJ_OPP[h_inj_lbl]
         h_net_inj = INJ_OWN[h_inj_lbl] + INJ_OPP[a_inj_lbl]
         a_sd_eff = a_sd * INJ_SDM[a_inj_lbl]
@@ -1340,7 +1709,9 @@ with tab_sim:
                 "aml": prob_to_american(away_win_pct), "hml": prob_to_american(home_win_pct),
                 "ac": a_cov, "hc": h_cov, "ov": ov_p, "un": un_p,
                 "bb": bb, "bp": bp, "edge": edge_vs_be, "tier_num": tier_num, "tr": tr_lbl, "why": why,
-                "raw_un": 100.0 - raw_ov, "shift_tot": shift_tot, "shift_ats": shift_ats
+                "raw_un": 100.0 - raw_ov, "shift_tot": shift_tot, "shift_ats": shift_ats,
+                "week": week_for_game, "ctx_wind": w_map[wind], "ctx_script": s_map[corr],
+                "ctx_a_inj": a_inj_lbl, "ctx_h_inj": h_inj_lbl
             }
 
         if st.session_state.res:
@@ -1374,6 +1745,11 @@ with tab_sim:
                 unsafe_allow_html=True
             )
             st.progress(min(1.0, max(0.0, r['bp'] / 100.0)))
+
+            with st.expander("📋 Copy X / Twitter Post"):
+                _post = build_tweet(r, r.get("week", ""))
+                st.code(_post, language="text")
+                st.caption(f"{_x_len(_post)}/280 · tap the copy icon on the box, then paste into X.")
 
             if st.button("📝 Log Game", use_container_width=True):
                 new_row = build_log_row(r, auto_d.strftime("%Y-%m-%d"))
@@ -1412,6 +1788,21 @@ with tab_log:
                 unsafe_allow_html=True
             )
 
+        _ag = st.session_state.pop("_ag_msg", None)
+        if _ag:
+            getattr(st, _ag[0])(_ag[1])
+        if int((log_df["Status"] == "Pending").sum()) > 0:
+            if st.button("🔄 Auto-Grade Completed Games", use_container_width=True, type="primary"):
+                _n_done, _n_left, _reached = auto_grade_pending()
+                if not _reached:
+                    st.session_state["_ag_msg"] = ("warning", "Couldn't reach ESPN scores right now. Try again in a minute, or grade manually below.")
+                elif _n_done:
+                    st.session_state["_ag_msg"] = ("success", f"Graded {_n_done} game{'s' if _n_done != 1 else ''}."
+                                                   + (f" {_n_left} not final yet." if _n_left else ""))
+                else:
+                    st.session_state["_ag_msg"] = ("info", f"No finished games found yet — {_n_left} still pending.")
+                st.rerun()
+
         with st.expander("🏁 Grade a Game (enter final score)", expanded=len(log_df[log_df["Status"] == "Pending"]) > 0):
             ids = list(log_df["ID"])
             lbl = {rw["ID"]: f"{rw['Game Date']} · {rw['Matchup']} ({rw['Status']})" for _, rw in log_df.iterrows()}
@@ -1444,13 +1835,23 @@ with tab_log:
         for _, rw in show.iterrows():
             render_log_card(rw)
 
-        st.download_button(
-            "⬇️ Download GameLog CSV",
-            st.session_state.gamelog.to_csv(index=False).encode("utf-8"),
-            "nfl_gamelog.csv",
-            "text/csv",
-            use_container_width=True
-        )
+        if not st.session_state.get("_csv_open"):
+            if st.button("📋 Copy / Export GameLog CSV", use_container_width=True):
+                st.session_state["_csv_open"] = True
+                st.rerun()
+        else:
+            _csv_text = st.session_state.gamelog.to_csv(index=False)
+            if st.button("✕ Close", use_container_width=True, key="csv_close_top"):
+                st.session_state["_csv_open"] = False
+                st.rerun()
+            st.caption("Tap the copy icon on the box (or press and hold to select all), then paste into Notes or Files and save as nfl_gamelog.csv. "
+                       "You can restore it later with the 📥 uploader below.")
+            st.code(_csv_text, language="text")
+            st.download_button("⬇️ Download as a file (iPhone may open a file preview)", _csv_text.encode("utf-8"),
+                               "nfl_gamelog.csv", "text/csv", use_container_width=True)
+            if st.button("✕ Close", use_container_width=True, key="csv_close_bottom"):
+                st.session_state["_csv_open"] = False
+                st.rerun()
 
     with st.expander("📥 Restore a saved GameLog CSV"):
         up = st.file_uploader("Upload nfl_gamelog.csv", type="csv", key="log_upload")
@@ -1460,7 +1861,8 @@ with tab_log:
                 for c in LOG_COLS:
                     if c not in up_df.columns:
                         up_df[c] = None
-                up_df = up_df[LOG_COLS].fillna({"ML Result": "", "Spread Result": "", "Total Result": ""})
+                up_df = up_df[LOG_COLS].fillna({"ML Result": "", "Spread Result": "", "Total Result": "", "Week": "",
+                                                 "Wind Setting": "", "Script Setting": "", "Away Injury": "", "Home Injury": ""})
                 cur = st.session_state.gamelog
                 up_df = up_df[~up_df["ID"].isin(cur["ID"])]
                 st.session_state.gamelog = pd.concat([cur, up_df], ignore_index=True)
@@ -1479,13 +1881,19 @@ with tab_how:
     * **Bias-Corrected Edges:** Every run also simulates a market-only game (no weather, injury, pace or power inputs) on the same random draws. Any lean that baseline shows with no real information (the score shape slightly favors Unders and underdogs) is subtracted from Cover %, Over % and Under %. Edges now come only from your real inputs: weather, game script, injuries, pace and power blend. Moneyline % and projected scores are unchanged.
     * **Script Follows Injuries:** If the recommended injury presets cut expected scoring by 1.5+ points combined, a Shootout script is downgraded to Normal so the script never contradicts an Under-leaning model total. OL presets only count confirmed starters (by snap share); a single starter plus a rotation lineman gets the small `-0.5` preset.
     * **Overtime Score Propagation:** Resolves regulation ties with simulated OT scores (`+3` FG / `+6` TD) that flow through Moneyline, ATS Cover %, and Over/Under %.
-    * **Recommendations Made Easy:** Tap **⚡ Apply All Recommendations** to set Weather, Game Script and both Injury dropdowns at once, or use the **✅ Use recommendation** button under any single card. You can still change any dropdown afterward.
+    * **Neutral First:** Weather, Game Script and Injury dropdowns start at neutral (`0.0 / +0.20 / Healthy`) because most of that information is already in the Vegas line. Each card shows a suggestion with an optional **✅ Use recommendation** button; there is no Apply All. Only adjust for breaking news the line hasn't absorbed, or pick `QB1 Out — Priced In (0.0 | +15% SD)` when a backup QB starts. With a total of `41.5` or lower, the card notes that the line already prices in weather/defensive script.
     * **Rain Amount Matters:** A high rain chance alone (`70%+`) keeps the small -1.0 weather deduction, but Game Script only flips to Run Heavy for moderate rainfall (`0.10+ in/hr` averaged over the kickoff window, or a `0.20+` burst) or `15+ mph` effective wind. The card shows the average and peak rain rate in inches/hour.
-    * **Injury Stats Check:** Free nflverse snap-count data shows how many straight games each Out/Doubtful player has missed and how much of the game he normally plays. `4+` missed games (or no snaps this season) = long-term, already in season/Last-3 stats, so no extra adjustment. Low snap share (`under 30%`) = negligible impact. Heavy-usage starters (`60%+`) get the full adjustment. If the data can't be matched, the card says so and you can choose manually.
-    * **Dry Wind Rule:** A deduction (-1.0) needs sustained wind of `12+ mph`, gusts of `22+ mph`, or steady rain. Dry breezy conditions (`9+ mph` / `18+ mph` gusts) show a pregame-monitor note with no deduction.
-    * **Data Safety:** Failed TeamRankings loads are never cached. If a refresh fails, the app reuses the last good data or shows a warning that it is running on Vegas lines only.
+    * **Injury Stats Check:** Free nflverse snap-count data shows how many straight games each Out/Doubtful player has missed and how much of the game he normally plays. `2+` missed games (or no snaps this season) = already reflected in Last-3 stats and the line, so no extra adjustment. Low snap share (`under 30%`) = negligible impact in every case. Heavy-usage starters (`60%+`) get the full read. A starting QB who is out is always flagged as `QB1 Out — Priced In (0.0 | +15% SD)`. If the data can't be matched, the card says so and you can choose manually.
+    * **Wind Rules:** The severe `-4.5` read needs sustained average wind of `20+ mph` (or snow / heavy cold precipitation). Gusts alone cap at the `-2.5` read. A `-1.0` read needs sustained wind of `12+ mph`, gusts of `22+ mph`, or steady rain. Dry breezy conditions (`9+ mph` / `18+ mph` gusts) show a pregame-monitor note with no deduction.
+    * **Data Safety:** Failed TeamRankings, ESPN scoreboard, injury and weather loads are never cached. TeamRankings falls back to the last good data or Vegas-only mode; a failed injury feed shows a warning on the Simulate tab and a failed forecast shows a verify-pregame note. Failed feeds retry after about 60 seconds, or immediately with Sync Live Data.
     * **Retractable Roofs:** Arizona, Atlanta, Dallas, Houston and Indianapolis assume a closed roof. Use the **Roof Status** selector to switch to Open and load the outdoor forecast.
     * **Injury Presets:** Offensive linemen, skill players and defenders have separate presets (`OL Starter Out`, `Multiple OL Out`, `Skill Depth Player Out`). Use `Long-Term Out — Already in Stats` for players already out for weeks, and always verify starter vs. depth role.
-    * **Reset:** Reset Simulator clears teams, results, weather, script, injury and roof selections.
+    * **Reset:** Reset Simulator clears teams, results, lines, weather, script, injury and roof selections.
+    * **Live ESPN Slate:** The banner shows the current NFL week. **⚡ Quick-Load Live Slate Game** fills both teams, the home spread and the total from ESPN in one tap; you can still pick any matchup with the team dropdowns and edit the numbers. If ESPN hasn't posted odds, the line shows as manual (`0.0 / 44.5`) until you type it or ESPN posts it.
+    * **Clean Slate on Team Change:** Changing either team clears the previous result, loads the new line and puts Weather, Script and both Injury dropdowns back to neutral so one game's overrides never leak into the next.
+    * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
+    * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
+    * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
+    * **Version:** v46.
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
