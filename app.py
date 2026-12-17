@@ -1,4 +1,6 @@
-# Degen Sim Lab — app v51
+# Degen Sim Lab — app v52
+# v52: AI Review no longer hangs — default model gemini-3.6-flash (3.8-flash has widely reported slowdowns), low thinking effort, 40-second timeout with a clear message.
+# v51: AI Review works on the FREE Gemini tier (Google Search optional via GEMINI_SEARCH), feeds ESPN injury notes + team headlines.
 # v51: AI Review works on the FREE Gemini tier (Google Search is now optional via GEMINI_SEARCH), feeds the AI ESPN injury notes + team headlines, and gives accurate quota-error messages.
 # v50: "AI Review All Cards" (Gemini + Google Search) for NFL and NBA, plus an AI Verdict column in the GameLog. Needs GEMINI_API_KEY in Streamlit Secrets.
 # v50: "AI Review All Cards" (Gemini + Google Search) for NFL and NBA, plus an AI Verdict column in the GameLog. Needs GEMINI_API_KEY in Streamlit Secrets.
@@ -2429,7 +2431,7 @@ def render_nba(banner_ph):
 
 # ===================== v50: AI REVIEW (Gemini + Google Search) =====================
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
-GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
+GEMINI_DEFAULT_MODEL = "gemini-3.6-flash"
 
 def _secret(name, default=None):
     try:
@@ -2459,15 +2461,22 @@ def _search_on():
     return str(_secret("GEMINI_SEARCH", "off")).strip().lower() in ("on", "true", "1", "yes")
 
 def _gemini_generate(prompt, key, model, search=False):
-    body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.2}}
+    body = {"contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1500, "thinkingConfig": {"thinkingLevel": "low"}}}
     if search:
         body["tools"] = [{"google_search": {}}]
     headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
     resp = None
-    for attempt in (0, 1):
-        resp = requests.post(f"{GEMINI_BASE}/models/{model}:generateContent", headers=headers, json=body, timeout=75)
+    for attempt in range(3):
+        try:
+            resp = requests.post(f"{GEMINI_BASE}/models/{model}:generateContent", headers=headers, json=body, timeout=40)
+        except requests.exceptions.Timeout:
+            raise RuntimeError(f"Gemini didn't answer within 40 seconds ({model} may be overloaded). Try again, or set GEMINI_MODEL in Secrets to another free model.")
         if resp.status_code == 404 and attempt == 0:
             model = _gemini_pick_model(key)
+            continue
+        if resp.status_code == 400 and "thinking" in str(resp.text).lower() and "thinkingConfig" in body["generationConfig"]:
+            body["generationConfig"].pop("thinkingConfig")
             continue
         break
     if resp.status_code != 200:
@@ -2475,6 +2484,8 @@ def _gemini_generate(prompt, key, model, search=False):
             msg = str(resp.json().get("error", {}).get("message", ""))[:160]
         except Exception:
             msg = ""
+        if resp.status_code in (500, 503):
+            msg = f"Gemini is overloaded right now ({model}). Try again in a minute, or set GEMINI_MODEL in Secrets to another free model. " + msg[:60]
         if resp.status_code == 429:
             if search:
                 msg = ("Google Search isn't included in the free tier for newer Gemini models. Set GEMINI_SEARCH = \"off\" in Secrets, "
@@ -2508,7 +2519,7 @@ def _gemini_call(prompt, model, search=False):
 @st.cache_data(ttl=1200, show_spinner=False)
 def _fetch_team_news(sport, team_id):
     url = f"https://site.api.espn.com/apis/site/v2/sports/{LEAGUE_PATH[sport]}/news"
-    resp = requests.get(url, params={"team": team_id, "limit": 6}, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+    resp = requests.get(url, params={"team": team_id, "limit": 6}, headers={"User-Agent": "Mozilla/5.0"}, timeout=4)
     resp.raise_for_status()
     out = []
     for a in (resp.json().get("articles") or [])[:6]:
@@ -3187,6 +3198,6 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v51. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v52. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
