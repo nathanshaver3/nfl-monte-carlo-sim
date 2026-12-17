@@ -1,4 +1,5 @@
-# Degen Sim Lab — app v52
+# Degen Sim Lab — app v53
+# v53: AI Review tries up to 3 Gemini models (25s each, fast Flash-Lite first, only models your key can call) and has a Troubleshoot button.
 # v52: AI Review no longer hangs — default model gemini-3.6-flash (3.8-flash has widely reported slowdowns), low thinking effort, 40-second timeout with a clear message.
 # v51: AI Review works on the FREE Gemini tier (Google Search optional via GEMINI_SEARCH), feeds ESPN injury notes + team headlines.
 # v51: AI Review works on the FREE Gemini tier (Google Search is now optional via GEMINI_SEARCH), feeds the AI ESPN injury notes + team headlines, and gives accurate quota-error messages.
@@ -2431,7 +2432,7 @@ def render_nba(banner_ph):
 
 # ===================== v50: AI REVIEW (Gemini + Google Search) =====================
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
-GEMINI_DEFAULT_MODEL = "gemini-3.6-flash"
+GEMINI_DEFAULT_MODEL = "gemini-3.1-flash-lite"
 
 def _secret(name, default=None):
     try:
@@ -2440,81 +2441,115 @@ def _secret(name, default=None):
         return default
     return default if v in (None, "") else v
 
-def _gemini_pick_model(key):
-    """Used only if the configured model name isn't found: picks a stable Flash model this key can use."""
-    resp = requests.get(f"{GEMINI_BASE}/models", params={"pageSize": 100},
-                        headers={"x-goog-api-key": key}, timeout=15)
+def _search_on():
+    return str(_secret("GEMINI_SEARCH", "off")).strip().lower() in ("on", "true", "1", "yes")
+
+def _gemini_models_available(key):
+    """Flash-family models this key can call (text generation), newest/lighter first. Raises on failure."""
+    resp = requests.get(f"{GEMINI_BASE}/models", params={"pageSize": 100}, headers={"x-goog-api-key": key}, timeout=10)
     resp.raise_for_status()
     names = []
     for m in resp.json().get("models", []):
         n = str(m.get("name", "")).replace("models/", "")
         if ("flash" in n and "generateContent" in (m.get("supportedGenerationMethods") or [])
-                and not any(x in n for x in ("lite", "image", "tts", "live", "audio", "embedding"))):
+                and not any(x in n for x in ("image", "tts", "live", "audio", "embedding", "preview", "exp"))):
             names.append(n)
-    stable = [n for n in names if not any(x in n for x in ("preview", "exp"))]
-    pool = stable or names
-    if not pool:
-        raise ValueError("no Flash model is available to this key")
-    return sorted(pool)[-1]
+    return sorted(names, key=lambda n: ("lite" not in n, n), reverse=False)
 
-def _search_on():
-    return str(_secret("GEMINI_SEARCH", "off")).strip().lower() in ("on", "true", "1", "yes")
+def _gemini_chain(key):
+    """Models to try in order: the ones named in GEMINI_MODEL (comma separated) that exist, then other fast models."""
+    configured = [m.strip() for m in str(_secret("GEMINI_MODEL", GEMINI_DEFAULT_MODEL)).split(",") if m.strip()]
+    try:
+        avail = _gemini_models_available(key)
+    except Exception:
+        return configured[:3]
+    chain = [m for m in configured if m in avail]
+    for m in avail:
+        if m not in chain:
+            chain.append(m)
+    return (chain or configured)[:3]
 
-def _gemini_generate(prompt, key, model, search=False):
-    body = {"contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1500, "thinkingConfig": {"thinkingLevel": "low"}}}
-    if search:
-        body["tools"] = [{"google_search": {}}]
-    headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
-    resp = None
-    for attempt in range(3):
-        try:
-            resp = requests.post(f"{GEMINI_BASE}/models/{model}:generateContent", headers=headers, json=body, timeout=40)
-        except requests.exceptions.Timeout:
-            raise RuntimeError(f"Gemini didn't answer within 40 seconds ({model} may be overloaded). Try again, or set GEMINI_MODEL in Secrets to another free model.")
-        if resp.status_code == 404 and attempt == 0:
-            model = _gemini_pick_model(key)
+def _gemini_generate(prompt, key, search=False, chain=None):
+    chain = chain or _gemini_chain(key)
+    notes = []
+    for model in chain:
+        body = {"contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1500, "thinkingConfig": {"thinkingLevel": "low"}}}
+        if search:
+            body["tools"] = [{"google_search": {}}]
+        headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+        resp = None
+        for _try in range(2):
+            try:
+                resp = requests.post(f"{GEMINI_BASE}/models/{model}:generateContent", headers=headers, json=body, timeout=25)
+            except requests.exceptions.Timeout:
+                resp = None
+                break
+            if resp.status_code == 400 and "thinking" in str(resp.text).lower() and "thinkingConfig" in body["generationConfig"]:
+                body["generationConfig"].pop("thinkingConfig")
+                continue
+            break
+        if resp is None:
+            notes.append(f"{model}: no answer in 25s")
             continue
-        if resp.status_code == 400 and "thinking" in str(resp.text).lower() and "thinkingConfig" in body["generationConfig"]:
-            body["generationConfig"].pop("thinkingConfig")
+        if resp.status_code in (404, 429, 500, 503):
+            try:
+                emsg = str(resp.json().get("error", {}).get("message", ""))[:90]
+            except Exception:
+                emsg = ""
+            if resp.status_code == 429 and search:
+                raise RuntimeError("Google Search isn't included in the free tier for newer Gemini models. Set GEMINI_SEARCH = \"off\" "
+                                   "in Secrets, or enable billing on the key's Google project.")
+            notes.append(f"{model}: HTTP {resp.status_code} {emsg}".replace(key, "***"))
             continue
-        break
-    if resp.status_code != 200:
+        if resp.status_code != 200:
+            try:
+                emsg = str(resp.json().get("error", {}).get("message", ""))[:160]
+            except Exception:
+                emsg = ""
+            raise RuntimeError(f"Gemini HTTP {resp.status_code}: {emsg}".strip().replace(key, "***"))
+        cands = (resp.json().get("candidates") or [])
+        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+        text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
+        if not text.strip():
+            notes.append(f"{model}: empty answer")
+            continue
+        sources, seen = [], set()
+        for ch in ((cands[0].get("groundingMetadata") or {}).get("groundingChunks") or []):
+            w = ch.get("web") or {}
+            uri = w.get("uri")
+            if uri and uri not in seen:
+                seen.add(uri)
+                sources.append((str(w.get("title") or uri)[:80], uri))
+        return {"text": text, "sources": sources[:5], "model": model}
+    raise RuntimeError("No Gemini model answered — " + "; ".join(notes) + ". Try again in a minute.")
+
+def gemini_diagnose():
+    """Troubleshooting: lists the Flash models this key can use and times a tiny request on each of the first three."""
+    key = str(_secret("GEMINI_API_KEY", "")).strip()
+    lines = []
+    try:
+        avail = _gemini_models_available(key)
+        lines.append("Models this key can call: " + (", ".join(avail[:8]) or "none found"))
+    except Exception as ex:
+        return [f"Couldn't list models: {type(ex).__name__}: {str(ex)[:120]}".replace(key, "***")]
+    for m in _gemini_chain(key):
+        t0 = _time.time()
         try:
-            msg = str(resp.json().get("error", {}).get("message", ""))[:160]
-        except Exception:
-            msg = ""
-        if resp.status_code in (500, 503):
-            msg = f"Gemini is overloaded right now ({model}). Try again in a minute, or set GEMINI_MODEL in Secrets to another free model. " + msg[:60]
-        if resp.status_code == 429:
-            if search:
-                msg = ("Google Search isn't included in the free tier for newer Gemini models. Set GEMINI_SEARCH = \"off\" in Secrets, "
-                       "or enable billing on the key's Google project. ") + msg[:60]
-            else:
-                msg = "free-tier limit reached for this model. Wait a minute, or set GEMINI_MODEL in Secrets to another free model. " + msg[:80]
-        raise RuntimeError(f"Gemini HTTP {resp.status_code}: {msg}".strip().replace(key, "***"))
-    cands = (resp.json().get("candidates") or [])
-    if not cands:
-        raise ValueError("Gemini returned no answer (blocked or empty)")
-    parts = (cands[0].get("content") or {}).get("parts") or []
-    text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
-    if not text.strip():
-        raise ValueError("Gemini returned an empty answer")
-    sources, seen = [], set()
-    for ch in ((cands[0].get("groundingMetadata") or {}).get("groundingChunks") or []):
-        w = ch.get("web") or {}
-        uri = w.get("uri")
-        if uri and uri not in seen:
-            seen.add(uri)
-            sources.append((str(w.get("title") or uri)[:80], uri))
-    return {"text": text, "sources": sources[:5], "model": model}
+            r_ = requests.post(f"{GEMINI_BASE}/models/{m}:generateContent", headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                               json={"contents": [{"parts": [{"text": "Reply with the single word OK."}]}],
+                                     "generationConfig": {"maxOutputTokens": 20}}, timeout=25)
+            lines.append(f"{m}: HTTP {r_.status_code} in {_time.time() - t0:.1f}s")
+        except Exception as ex:
+            lines.append(f"{m}: {type(ex).__name__} after {_time.time() - t0:.1f}s")
+    return lines
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def _gemini_call(prompt, model, search=False):
+def _gemini_call(prompt, search=False):
     key = _secret("GEMINI_API_KEY")
     if not key:
         raise RuntimeError("GEMINI_API_KEY not found in Secrets")
-    return _gemini_generate(prompt, str(key).strip(), model, search)
+    return _gemini_generate(prompt, str(key).strip(), search)
 
 @st.cache_data(ttl=1200, show_spinner=False)
 def _fetch_team_news(sport, team_id):
@@ -2670,16 +2705,22 @@ def render_ai_review(sport, prefix, r, facts, cards, disp=None, news=None):
     if st.button("🤖 AI Review All Cards", use_container_width=True, key=f"{prefix}_ai_btn"):
         st.session_state.pop(f"{prefix}_ai_err", None)
         try:
-            with st.spinner("Asking Gemini..."):
-                model = str(_secret("GEMINI_MODEL", GEMINI_DEFAULT_MODEL))
+            with st.spinner("Asking Gemini (up to about a minute)..."):
                 all_facts = list(facts) + ai_news_facts(sport.lower(), news or [])
-                raw = _gemini_call(_ai_prompt(sport, r, all_facts, cards, picks, search), model, search)
+                raw = _gemini_call(_ai_prompt(sport, r, all_facts, cards, picks, search), search)
                 res = _ai_validate(_extract_json(raw["text"]), cards, picks)
             st.session_state[f"{prefix}_ai"] = {"sig": sig, "res": res, "sources": raw["sources"], "model": raw["model"]}
         except Exception as ex:
             st.session_state[f"{prefix}_ai_err"] = f"{type(ex).__name__}: {str(ex)[:220]}".replace(str(key), "***")
     if st.session_state.get(f"{prefix}_ai_err"):
         st.warning(f"AI Review didn't complete — {st.session_state[f'{prefix}_ai_err']}")
+    with st.expander("🔧 Troubleshoot Gemini"):
+        st.caption("Lists the models your key can use and times a tiny request on each.")
+        if st.button("Run connection test", key=f"{prefix}_ai_diag"):
+            with st.spinner("Testing..."):
+                st.session_state[f"{prefix}_ai_diag_out"] = gemini_diagnose()
+        for _ln in st.session_state.get(f"{prefix}_ai_diag_out", []):
+            st.write(_ln)
     ai = st.session_state.get(f"{prefix}_ai")
     if not ai:
         return
@@ -3198,6 +3239,6 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v52. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v53. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
