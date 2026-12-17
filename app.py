@@ -1,4 +1,6 @@
-# Degen Sim Lab — app v53
+# Degen Sim Lab — app v55
+# v55: NBA injury cards use report AGE (late-scratch presets only for reports under 3 hours old; a fresh report is never auto-labeled long-term); AI judges the CURRENT setting and follows the priced-in rule; line-move tracker with a "Use current ESPN line" button.
+# v54: "📋 Copy full report" box (one tap copies the whole page as plain text) for NFL and NBA. Nothing else changed.
 # v53: AI Review tries up to 3 Gemini models (25s each, fast Flash-Lite first, only models your key can call) and has a Troubleshoot button.
 # v52: AI Review no longer hangs — default model gemini-3.6-flash (3.8-flash has widely reported slowdowns), low thinking effort, 40-second timeout with a clear message.
 # v51: AI Review works on the FREE Gemini tier (Google Search optional via GEMINI_SEARCH), feeds ESPN injury notes + team headlines.
@@ -1836,22 +1838,39 @@ def nba_role(mpg, ppg):
         return "starter"
     return "rotation" if mpg >= 14.0 else "depth"
 
-def _is_fresh(date_str, hours=30):
+def _age_hours(date_str):
     try:
         dt = datetime.fromisoformat(str(date_str).replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=ZoneInfo("UTC"))
-        return (datetime.now(ZoneInfo("UTC")) - dt) <= timedelta(hours=hours)
+        return (datetime.now(ZoneInfo("UTC")) - dt).total_seconds() / 3600.0
     except Exception:
-        return False
+        return None
+
+def _is_fresh(date_str, hours=30):
+    a = _age_hours(date_str)
+    return a is not None and a <= hours
+
+def _age_txt(age):
+    if age is None:
+        return "report time unknown"
+    return "reported under 1h ago" if age < 1 else f"reported {age:.0f}h ago"
+
+_LONG_NOTE = re.compile(r"season|indefinite|surgery|weeks|months|extended|rehab|recover|torn|rupture|fractur|expected to miss|return", re.I)
+NBA_BREAKING_HOURS = 3.0
 
 def nba_annotate(plist, team_gp=None, team_short=None):
-    """Adds role (by minutes/points), season availability and report freshness to each Out/Doubtful player."""
+    """Adds role (minutes/points), report age and availability. 'breaking' = report under 3 hours old and not a long-term note."""
     out = []
     for p in plist:
         q = dict(p)
         q["avail"], q["role"] = "n/a", None
         if q["status"] in ("Out", "Doubtful"):
+            age = _age_hours(q.get("date"))
+            q["age"] = age
+            q["fresh"] = age is not None and age <= 30.0
+            long_note = bool(_LONG_NOTE.search(str(q.get("note", ""))))
+            q["breaking"] = age is not None and age <= NBA_BREAKING_HOURS and not long_note
             prof = nba_player_profile(q.get("name"), team_short, q.get("id"))
             if prof is None:
                 q["avail"] = "unknown"
@@ -1862,10 +1881,10 @@ def nba_annotate(plist, team_gp=None, team_short=None):
                     q["avail"] = "long"
                 elif team_gp:
                     q["missed"] = max(0, int(team_gp) - prof["gp"])
-                    q["avail"] = "long" if q["missed"] >= max(8, 0.4 * team_gp) else "active"
+                    big = q["missed"] >= max(8, 0.4 * team_gp)
+                    q["avail"] = "long" if (big and (long_note or not q["fresh"])) else "active"
                 else:
                     q["avail"] = "active"
-            q["fresh"] = _is_fresh(q.get("date"))
         out.append(q)
     return out
 
@@ -1885,21 +1904,25 @@ def nba_suggest_preset(plist):
     stars = [p for p in live if p.get("role") == "star"]
     starters = [p for p in live if p.get("role") == "starter"]
     unknown = [p for p in live if p.get("role") is None]
-    fresh = any(p.get("fresh") for p in stars + starters)
+    key_ps = stars + starters
+    brk = [p for p in key_ps if p.get("breaking")]
+    ages = [p["age"] for p in key_ps if p.get("age") is not None]
+    rep = _age_txt(min(ages) if ages else None)
     names = lambda ps: ", ".join(f"{p['name']} ({p.get('mpg', 0):.0f} mpg)" for p in ps[:3])
     tail = (" Also: " + "; ".join(notes[:3]) + ".") if notes else ""
-    if len(stars) + len(starters) >= 2:
-        if fresh:
-            return NBA_INJ_LABELS[5], f"{names(stars + starters)} out, and the report is new — use only if the line hasn't moved yet.{tail}"
-        return NBA_INJ_LABELS[4], f"{names(stars + starters)} out — report isn't new, so the line already reflects it; variance only.{tail}"
+    if brk:
+        bstars = [p for p in brk if p.get("role") == "star"]
+        if len(brk) >= 2:
+            return NBA_INJ_LABELS[5], f"{names(brk)} newly ruled out ({_age_txt(min(p['age'] for p in brk))}) — use only if the line hasn't moved yet.{tail}"
+        if bstars:
+            return NBA_INJ_LABELS[2], f"Star {names(brk)} newly ruled out ({_age_txt(brk[0]['age'])}) — use only if the line hasn't moved yet.{tail}"
+        return NBA_INJ_LABELS[3], f"Starter {names(brk)} newly ruled out ({_age_txt(brk[0]['age'])}) — use only if the line hasn't moved yet.{tail}"
+    if len(key_ps) >= 2:
+        return NBA_INJ_LABELS[4], f"{names(key_ps)} out; {rep} — the line already reflects it, so variance only.{tail}"
     if stars:
-        if fresh:
-            return NBA_INJ_LABELS[2], f"Star {names(stars)} out, and the report is new — use only if the line hasn't moved yet.{tail}"
-        return NBA_INJ_LABELS[1], f"Star {names(stars)} out — report isn't new, so the line already reflects it; variance only.{tail}"
+        return NBA_INJ_LABELS[1], f"Star {names(stars)} out; {rep} — the line already reflects it, so variance only.{tail}"
     if starters:
-        if fresh:
-            return NBA_INJ_LABELS[3], f"Starter {names(starters)} out, and the report is new — use only if the line hasn't moved yet.{tail}"
-        return NBA_NEUTRAL_INJ, f"Starter {names(starters)} out — report isn't new, so the line already reflects it.{tail}"
+        return NBA_NEUTRAL_INJ, f"Starter {names(starters)} out; {rep} — the line already reflects it.{tail}"
     if unknown:
         return NBA_NEUTRAL_INJ, (f"{', '.join(p['name'] for p in unknown[:3])} out, but minutes data couldn't be matched — "
                                  f"pick a preset only if he is a top player and it isn't priced in.{tail}")
@@ -1918,7 +1941,12 @@ def nba_render_injury_box(team_short, plist, sel_key):
             tag = {"Out": "OUT", "Doubtful": "DBT"}.get(p["status"], "Q")
             extra = ""
             if p.get("role") and p.get("mpg") is not None:
-                extra = f" ({p['role']}, {p['mpg']:.0f} mpg" + (", new" if p.get("fresh") else "") + (", long-term" if p.get("avail") == "long" else "") + ")"
+                bits = [p["role"], f"{p['mpg']:.0f} mpg"]
+                if p.get("age") is not None:
+                    bits.append("under 1h ago" if p["age"] < 1 else f"{p['age']:.0f}h ago")
+                if p.get("avail") == "long":
+                    bits.append("long-term")
+                extra = " (" + ", ".join(bits) + ")"
             rows.append(f"<span class='{cls}'>[{tag}]</span> {p['pos']} {p['name']}{extra}")
         more = f" (+{len(plist) - 6} more)" if len(plist) > 6 else ""
         body = " · ".join(rows) + more
@@ -2227,7 +2255,7 @@ NBA_HOW_TEXT = """
     * **NBA Score Shape:** Scores are close to bell-shaped (no key numbers like the NFL). Each team's score has a standard deviation of about `10.5` points (scaled by the square root of the game total versus the day's average total) and the two teams are positively correlated, which gives a margin standard deviation of about `12` points, in line with commonly used NBA values. Ties go to simulated overtime periods.
     * **Rest instead of Weather:** The dropdown replaces weather. The app checks yesterday's ESPN scoreboard for back-to-backs. The `-1.5` back-to-back value is a hand-set guess, and markets already price rest, so leave it neutral unless you have a reason.
     * **Game Script:** Normal, Shootout, Grind or Blowout sets how strongly the two teams' scores move together and nudges how wide the scoring swings are (Grind a little tighter, Shootout a little wider, Blowout lowers the correlation). It changes the spread of outcomes, not the average. These values are hand-set, not fitted.
-    * **Injuries:** ESPN's injury report plus each player's minutes and points per game (from ESPN's season leaderboard, matched by name and team) classify players as star, starter, rotation or depth. NBA injury news reaches the line fast, so the suggestion only offers a score deduction when the report is new. Otherwise it suggests a variance-only option. All presets are hand-set guesses, not fitted to data. If minutes data can't be matched, the card says so.
+    * **Injuries:** ESPN's injury report plus each player's minutes and points per game (from ESPN's season leaderboard, matched by name and team) classify players as star, starter, rotation or depth. NBA injury news reaches the line fast, so the suggestion only offers a score deduction when ESPN's report is under 3 hours old and isn't a long-term note. Older reports get a variance-only option. Otherwise it suggests a variance-only option. All presets are hand-set guesses, not fitted to data. If minutes data can't be matched, the card says so.
     * **Bias Correction:** Every run also simulates a market-only game on the same random draws and subtracts that baseline's lean from Cover %, Over % and Under %. Moneyline % and projected scores are not corrected.
     * **AI Review:** After a run, one tap sends the cards, result, ESPN injury notes and recent team headlines to Gemini for a second opinion (agree / disagree / unsure per card, plus an overall confirm / downgrade / pass). It can only pick presets that already exist, never changes your settings on its own, can't see line movement, and can be wrong. The verdict is saved in the GameLog so you can check later whether it helped.
     * **GameLog:** Separate from the NFL log. Logs the rest, script and injury settings, supports ESPN auto-grade, and has the iPhone-safe CSV box. It resets when the app restarts, so export it.
@@ -2301,6 +2329,7 @@ def render_nba(banner_ph):
                 st.caption("✍️ Manual line — this matchup isn't on today's or tomorrow's ESPN slate. Enter the spread and total.")
             else:
                 st.caption("✍️ Manual line — ESPN hasn't posted odds for this game yet. Enter or edit the spread and total.")
+            line_move_note("nba", _gkey, _slate.get(_gkey), away_t, home_t, h_sprd, ou_tot)
 
             _slate_totals = [g["total"] for g in slate["games"] if g.get("total")]
             avg_total = float(np.mean(_slate_totals)) if len(_slate_totals) >= 3 else NBA_AVG_TOTAL
@@ -2425,6 +2454,10 @@ def render_nba(banner_ph):
                     gl = gl[gl["ID"] != new_row["ID"]]
                     st.session_state["nba_gamelog"] = pd.concat([gl, pd.DataFrame([new_row])[LOG_COLS]], ignore_index=True)
                     st.success("Saved to the NBA GameLog! Grade it in the 📒 GameLog tab after the game.")
+
+            render_report_box(f"DEGEN SIM LAB · NBA · {slate['label']}",
+                              f"{fmt(away_t)} @ {fmt(home_t)} · home spread {h_sprd:+.1f} · total {ou_tot} · tip {tip}",
+                              ai_facts, ai_cards, st.session_state.get("nba_res"), fmt, "nba")
     with tab_log:
         render_nba_log_tab()
     with tab_how:
@@ -2607,8 +2640,8 @@ def ai_inj_summary(plist):
             bits.append(f"[{extra}]")
         if p.get("avail") in ("long", "recent", "new"):
             bits.append(f"[{p['avail']}]")
-        if p.get("fresh"):
-            bits.append("[report is new]")
+        if p.get("age") is not None:
+            bits.append("[" + _age_txt(p["age"]) + (", BREAKING" if p.get("breaking") else "") + "]")
         out.append(" ".join(bits))
     return "; ".join(out) if out else "none listed"
 
@@ -2627,8 +2660,11 @@ def _ai_prompt(sport, r, facts, cards, picks, search=False):
         "",
         "RULES:",
         news_rule,
-        "- The Vegas line already contains most public information. Adjusting a card is justified only for news that is very recent AND probably not yet in the line. News older than about a day, or widely reported, should be treated as priced in (choose the neutral or 'Priced In' option).",
+        "- The Vegas line already contains most public information. Absences reported more than about 3 hours ago, and all long-term injuries, are already in the line: the right setting for them is neutral / Healthy / a 'Priced In' option.",
+        "- A deduction preset (any preset containing 'Late') is allowed ONLY if a source or injury note dated within the last 3 hours shows a player was newly ruled out. Otherwise never choose one.",
+        "- Each verdict is about the card's CURRENT setting: 'agree' if the current setting is reasonable, 'disagree' only if a different allowed preset is clearly better. The app's suggestion is only a reference; do not agree with it by default.",
         "- For each card you may ONLY choose a preset from that card's allowed list, copied exactly. Otherwise leave the preset empty.",
+        "- Use confidence 'high' only if several independent facts agree. If the simulator's best play is below 53.5% (Tier 3), the overall action should be 'pass' unless the facts show the simulator is missing something important.",
         "- If you cannot find evidence, answer 'unsure'. Never invent players, injuries, quotes, dates or numbers.",
         "- You cannot see line movement or the closing line; do not claim to know the line is soft or sharp.",
         "- Reply with ONE JSON object only, no markdown.",
@@ -2641,7 +2677,7 @@ def _ai_prompt(sport, r, facts, cards, picks, search=False):
         "FACTS:",
     ] + [f"- {_plain(x)}" for x in facts] + ["", "CARDS:"]
     for c in cards:
-        L.append(f"- id={c['id']} | {c['title']} | current setting: {c['current']} | app suggests: {c['suggested']} | app reason: {_plain(c['why'])[:300]}")
+        L.append(f"- id={c['id']} | {c['title']} | CURRENT setting (judge this): {c['current']} | app suggests (reference only): {c['suggested']} | app reason: {_plain(c['why'])[:300]}")
         L.append(f"  allowed presets: {' ; '.join(c['opts'].keys())}")
     L += ["", f"ALLOWED PICKS: {' ; '.join(picks)}", "",
           "JSON SHAPE:",
@@ -2662,6 +2698,8 @@ def _ai_validate(obj, cards, picks):
         preset = str(x.get("preset", "")).strip()
         if verdict != "disagree" or preset not in c["opts"] or preset == c["current"]:
             preset = ""
+        if "Late" in preset and preset != str(c["suggested"]):
+            preset = ""          # a deduction preset is only allowed when it is the app's own brand-new-news suggestion
         out["cards"][c["id"]] = {"verdict": verdict, "preset": preset, "reason": _plain(x.get("reason", ""))[:240]}
     o = obj.get("overall") if isinstance(obj.get("overall"), dict) else {}
     action = str(o.get("action", "unsure")).strip().lower()
@@ -2744,6 +2782,61 @@ def render_ai_review(sport, prefix, r, facts, cards, disp=None, news=None):
         st.markdown("**Sources:** " + " · ".join(f"[{t}]({u})" for t, u in ai["sources"]))
     st.caption(f"Second opinion from {ai['model']}" + (" with Google Search" if search else " using ESPN notes and headlines") +
                ". It can be wrong, can't see line movement, and never changes your settings by itself.")
+
+def build_report(title, line_text, facts, cards, r=None, disp=None, prefix=None):
+    """Plain-text copy of everything on the Simulate tab (inputs, cards, result, AI review)."""
+    d = disp or (lambda x: x)
+    L = [title, line_text, ""]
+    L += [f"- {_plain(f)}" for f in facts]
+    L += ["", "CARDS"]
+    for c in cards:
+        L.append(f"- {c['title']}: set to {c['current']} | suggested: {c['suggested']} | {_plain(c['why'])}")
+    if r:
+        L += ["", "RESULT",
+              f"Projected score: {d(r['at'])} {r['pa']:.1f} - {d(r['ht'])} {r['ph']:.1f}",
+              f"Model home line {r['ps']:+.1f} (Vegas {r['hs']:+.1f}); model total {r['pt']:.1f} (Vegas {r['ou']})",
+              f"Moneyline: {d(r['at'])} {r['aw']:.1f}% ({r['aml']}) | {d(r['ht'])} {r['hw']:.1f}% ({r['hml']})",
+              f"Cover: {d(r['at'])} {r['as']:+.1f} {r['ac']:.1f}% | {d(r['ht'])} {r['hs']:+.1f} {r['hc']:.1f}%",
+              f"Total: Over {r['ou']} {r['ov']:.1f}% | Under {r['ou']} {r['un']:.1f}%",
+              f"{r['tr']} — {r['bb']} at {r['bp']:.1f}% (edge {r['edge']:+.1f}% vs break-even)",
+              _plain(r["why"])]
+        ai = st.session_state.get(f"{prefix}_ai") if prefix else None
+        if ai and ai.get("sig") == _ai_sig(r, cards):
+            o = ai["res"]["overall"]
+            L += ["", f"AI REVIEW ({ai.get('model', '')}): {o['action']} / {o['confidence']}" + (f" / pick {o['pick']}" if o["pick"] else ""), o["reason"]]
+            for c in cards:
+                v = ai["res"]["cards"][c["id"]]
+                L.append(f"- {c['title']}: {v['verdict']}" + (f" — {v['reason']}" if v["reason"] else "") + (f" (suggests {v['preset']})" if v["preset"] else ""))
+            L += [f"- News: {n}" for n in ai["res"]["news"]]
+    return "\n".join(x for x in L if x is not None)
+
+def render_report_box(*args, **kwargs):
+    with st.expander("📋 Copy full report"):
+        st.caption("Tap the copy icon at the top right of the box, then paste anywhere.")
+        st.code(build_report(*args, **kwargs), language="text")
+
+def _use_current_line(prefix, away, home):
+    if prefix == "nba":
+        _nba_set_lines(away, home)
+        st.session_state["nba_res"] = None
+    else:
+        _set_lines(away, home)
+        st.session_state["res"] = None
+
+def line_move_note(prefix, gkey, g_info, away, home, h_sprd, ou_tot):
+    """Tracks ESPN's line for this game during the session and offers a one-tap refresh when it moves."""
+    if not g_info or g_info.get("home_spread") is None or g_info.get("total") is None:
+        return
+    cur = (float(g_info["home_spread"]), float(g_info["total"]))
+    hist = st.session_state.setdefault(f"_{prefix}_line_hist", {}).setdefault(gkey, [])
+    if not hist or (hist[-1][1], hist[-1][2]) != cur:
+        hist.append((datetime.now(PT_ZONE).strftime("%I:%M %p").lstrip("0"), cur[0], cur[1]))
+    if len(hist) > 1:
+        st.caption("📈 ESPN line moves this session: " + " → ".join(f"{t}: home {s:+.1f} / {o:.1f}" for t, s, o in hist[-4:]))
+    if (float(h_sprd), float(ou_tot)) != cur:
+        st.caption(f"ESPN now shows home {cur[0]:+.1f} · O/U {cur[1]:.1f}; your inputs are home {float(h_sprd):+.1f} · O/U {float(ou_tot):.1f}.")
+        st.button("🔄 Use current ESPN line (clears the last result)", key=f"{prefix}_use_cur_line", on_click=_use_current_line,
+                  args=(prefix, away, home), use_container_width=True)
 
 if "gamelog" not in st.session_state or list(st.session_state.gamelog.columns) != LOG_COLS:
     st.session_state.gamelog = pd.DataFrame(columns=LOG_COLS)
@@ -2853,6 +2946,7 @@ with tab_sim:
             st.caption("✍️ Manual line — this matchup isn't on ESPN's current slate. Enter the spread and total.")
         else:
             st.caption("✍️ Manual line — ESPN hasn't posted odds for this game yet. Enter or edit the spread and total.")
+        line_move_note("nfl", f"{away_t}@{home_t}", st.session_state["_slate_games"].get(f"{away_t}@{home_t}"), away_t, home_t, h_sprd, ou_tot)
 
         ok, a_pwr, h_pwr, a_sd, h_sd, pace_d, reg_a, reg_h = get_metrics(tr, away_t, home_t, ou_tot)
 
@@ -3103,6 +3197,10 @@ with tab_sim:
                 st.session_state.gamelog = pd.concat([gl, pd.DataFrame([new_row])[LOG_COLS]], ignore_index=True)
                 st.success("Saved to GameLog! Grade it in the 📒 GameLog tab after the game.")
 
+        render_report_box(f"DEGEN SIM LAB · NFL {week_for_game}".strip(),
+                          f"{away_t} @ {home_t} · home spread {h_sprd:+.1f} · total {ou_tot}",
+                          ai_facts, ai_cards, st.session_state.res, None, "nfl")
+
 with tab_log:
     st.markdown(LOG_CSS, unsafe_allow_html=True)
     st.markdown(
@@ -3239,6 +3337,6 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v53. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v55. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
