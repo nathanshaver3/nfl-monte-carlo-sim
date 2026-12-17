@@ -1,4 +1,5 @@
-# Degen Sim Lab — app v47
+# Degen Sim Lab — app v48
+# v48: NBA fixes — per-player minutes lookup (no global kill-switch, tolerant parser, visible failure reason), SD scales with sqrt(total), script options carry their own variance setting.
 # v47: NBA mode (tap the NBA switch under the banner). NFL path unchanged from v46.
 # v46: failed injury/weather feeds are no longer cached (60s retry memory + visible warning); script wording and manual-line note fixed.
 # v45: optional "Use recommendation" buttons restored (no Apply All); neutral-rule banner shortened.
@@ -1501,7 +1502,15 @@ NBA_REST_OPTIONS = [
 ]
 NBA_REST_LABELS = [x[0] for x in NBA_REST_OPTIONS]
 NBA_REST_ADJ = {x[0]: (x[1], x[2]) for x in NBA_REST_OPTIONS}
-NBA_SCRIPT_MAP = {0.35: "Normal (+0.35)", 0.45: "Shootout (+0.45)", 0.25: "Grind (+0.25)", 0.15: "Blowout (+0.15)"}
+NBA_SCRIPT_OPTIONS = [
+    ("Normal (+0.35)", 0.35, 1.00),
+    ("Shootout (+0.40, wider)", 0.40, 1.04),
+    ("Grind (+0.35, tighter)", 0.35, 0.95),
+    ("Blowout (+0.15)", 0.15, 1.00),
+]
+NBA_SCRIPT_LABELS = [x[0] for x in NBA_SCRIPT_OPTIONS]
+NBA_SCRIPT_CORR = {x[0]: x[1] for x in NBA_SCRIPT_OPTIONS}
+NBA_SCRIPT_SDM = {x[0]: x[2] for x in NBA_SCRIPT_OPTIONS}
 NBA_INJURY_OPTIONS = [
     ("Healthy (0.0)", 0.0, 0.0, 1.00),
     ("Star Out — Priced In (0.0 | +5% SD)", 0.0, 0.0, 1.05),
@@ -1602,58 +1611,110 @@ def load_nba_injuries():
         st.session_state["_nba_inj_fail"] = _time.time()
         return {}
 
+def _num(x):
+    """Number from ESPN strings like '34.5', '2,450' or '34:12' (minutes:seconds); None if unreadable."""
+    if x is None or isinstance(x, bool):
+        return None
+    if isinstance(x, (int, float)):
+        return float(x)
+    t = str(x).strip().replace(",", "")
+    if not t or t in ("-", "--"):
+        return None
+    try:
+        if ":" in t:
+            mm_, ss_ = t.split(":")[:2]
+            return float(mm_) + float(ss_) / 60.0
+        return float(t)
+    except ValueError:
+        return None
+
+def _collect_named(o, acc, depth=0):
+    """Walks any JSON and collects {"name": ..., "value": ...} stat pairs (first one wins)."""
+    if depth > 8:
+        return
+    if isinstance(o, dict):
+        if isinstance(o.get("name"), str) and "value" in o:
+            acc.setdefault(o["name"], o["value"])
+        for v in o.values():
+            _collect_named(v, acc, depth + 1)
+    elif isinstance(o, list):
+        for v in o:
+            _collect_named(v, acc, depth + 1)
+
 def _parse_nba_player_stats(j):
-    """(games played, minutes/game, points/game) from ESPN's athlete stats JSON; None if the layout isn't recognized."""
+    """(games played, minutes/game, points/game) from ESPN's athlete stats JSON; None if the layout isn't recognized.
+    Handles the labels + per-season stats layout and the name/value layout, with comma and MM:SS numbers."""
+    if not isinstance(j, dict):
+        return None
     best = None
     for cat in (j.get("categories") or []):
-        labels = [str(x).upper() for x in (cat.get("labels") or cat.get("names") or [])]
+        if not isinstance(cat, dict):
+            continue
+        labels = [str(x).upper() for x in (cat.get("labels") or [])]
         if "GP" not in labels or "MIN" not in labels:
             continue
         for ent in (cat.get("statistics") or []):
+            if not isinstance(ent, dict):
+                continue
             season = ent.get("season") or {}
             if str(season.get("displayName", "")).lower().startswith("career"):
                 continue
             stats = ent.get("stats") or []
             if len(stats) < len(labels):
                 continue
+            gp, mpg = _num(stats[labels.index("GP")]), _num(stats[labels.index("MIN")])
+            if gp is None or mpg is None:
+                continue
+            ppg = _num(stats[labels.index("PTS")]) if "PTS" in labels else None
             try:
                 yr = int(season.get("year"))
             except (TypeError, ValueError):
                 yr = -1
             if best is None or yr >= best[0]:
-                best = (yr, labels, stats)
+                best = (yr, int(gp), mpg, ppg)
         if best:
             break
-    if not best:
-        return None
-    _, labels, stats = best
-    try:
-        gp = int(float(stats[labels.index("GP")]))
-        mpg = float(stats[labels.index("MIN")])
-        ppg = float(stats[labels.index("PTS")]) if "PTS" in labels else None
-    except (TypeError, ValueError):
-        return None
-    return {"gp": gp, "mpg": mpg, "ppg": ppg}
+    if best:
+        return {"gp": best[1], "mpg": best[2], "ppg": best[3]}
+    acc = {}
+    _collect_named(j, acc)
+    gp, mpg, ppg = _num(acc.get("gamesPlayed")), _num(acc.get("avgMinutes")), _num(acc.get("avgPoints"))
+    if gp is not None and mpg is not None:
+        return {"gp": int(gp), "mpg": mpg, "ppg": ppg}
+    return None
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def _fetch_nba_player(athlete_id):
     url = f"https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{athlete_id}/stats"
-    resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+    resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
     resp.raise_for_status()
     prof = _parse_nba_player_stats(resp.json())
     if prof is None:
-        raise ValueError("unrecognized athlete stats layout")
+        raise ValueError("stats layout not recognized")
     return prof
 
 def nba_player_profile(athlete_id):
+    """Per-player lookup. One bad player never blocks the others; only 6 failures in a row pause lookups for 5 minutes."""
     if not athlete_id:
         return None
-    if _time.time() - st.session_state.get("_nba_stat_fail", 0.0) < 600.0:
+    aid = str(athlete_id)
+    fails = st.session_state.setdefault("_nba_stat_fails", {})
+    f = fails.get(aid)
+    if f and _time.time() - f[0] < 600.0:
+        return None
+    if st.session_state.get("_nba_stat_streak", 0) >= 6 and _time.time() - st.session_state.get("_nba_stat_break", 0.0) < 300.0:
         return None
     try:
-        return _fetch_nba_player(str(athlete_id))
-    except Exception:
-        st.session_state["_nba_stat_fail"] = _time.time()
+        prof = _fetch_nba_player(aid)
+        st.session_state["_nba_stat_streak"] = 0
+        return prof
+    except Exception as ex:
+        reason = f"{type(ex).__name__}: {str(ex)[:70]}"
+        fails[aid] = (_time.time(), reason)
+        st.session_state["_nba_stat_err"] = reason
+        st.session_state["_nba_stat_streak"] = st.session_state.get("_nba_stat_streak", 0) + 1
+        if st.session_state["_nba_stat_streak"] >= 6:
+            st.session_state["_nba_stat_break"] = _time.time()
         return None
 
 def nba_role(mpg, ppg):
@@ -1761,7 +1822,8 @@ def nba_render_injury_box(team_short, plist, sel_key):
         st.button("✅ Use recommendation (optional)", key=f"use_rec_{sel_key}", on_click=_apply_injury_rec,
                   args=(sel_key, rec_preset), use_container_width=True)
     if any(p.get("avail") == "unknown" for p in plist):
-        st.caption("Couldn't verify a player's minutes — leave Healthy (0.0) unless he is a top player and it isn't already in the line.")
+        _why = st.session_state.get("_nba_stat_err", "no data returned")
+        st.caption(f"Couldn't verify a player's minutes ({_why}) — leave Healthy (0.0) unless he is a top player and it isn't already in the line.")
 
 # ---------- NBA rest + script recommendations ----------
 def nba_rest_rec(away, home, game_dt):
@@ -1783,19 +1845,21 @@ def nba_rest_rec(away, home, game_dt):
     return NBA_REST_LABELS[0], "Neither team played yesterday — standard rest."
 
 def nba_script_rec(h_sprd, ou_tot, pace_d, avg_total):
+    """Returns (script label, reason). Slow games tighten both teams' scoring; blowouts lower the teams' correlation."""
     abs_s = abs(h_sprd)
     if abs_s >= 11.0:
-        return 0.15, NBA_SCRIPT_MAP[0.15], f"Wide spread ({abs_s:.1f}) — starters may sit late, which compresses scoring and widens margins."
+        return NBA_SCRIPT_LABELS[3], f"Wide spread ({abs_s:.1f}) — starters may sit late and bench units play unpredictably, which lowers the teams' scoring correlation."
     if ou_tot >= avg_total + 6.0 and pace_d >= 0.5:
-        return 0.45, NBA_SCRIPT_MAP[0.45], f"High total ({ou_tot}) and fast pace ({pace_d:+.1f} poss) — correlated scoring."
+        return NBA_SCRIPT_LABELS[1], f"High total ({ou_tot}) and fast pace ({pace_d:+.1f} poss) — more possessions, so scoring swings are wider."
     if ou_tot <= avg_total - 6.0 and pace_d <= -0.5:
-        return 0.25, NBA_SCRIPT_MAP[0.25], f"Low total ({ou_tot}) and slow pace ({pace_d:+.1f} poss) — grind-it-out game."
-    return 0.35, NBA_SCRIPT_MAP[0.35], f"Balanced line ({abs_s:.1f} sprd / {ou_tot} O/U) — standard correlation."
+        return NBA_SCRIPT_LABELS[2], f"Low total ({ou_tot}) and slow pace ({pace_d:+.1f} poss) — fewer possessions, so both teams' scoring swings are smaller."
+    return NBA_SCRIPT_LABELS[0], f"Balanced line ({abs_s:.1f} sprd / {ou_tot} O/U) — standard correlation."
 
 # ---------- NBA model ----------
-def get_metrics_nba(tr, away, home, ou_tot):
-    """Returns (ok, away_pwr, home_pwr, away_sd, home_sd, pace_delta). Power = TeamRankings season / venue / Last-3 blend."""
-    sd = round(float(NBA_TEAM_SD * np.clip(ou_tot / 228.0, 0.9, 1.1)), 1)
+def get_metrics_nba(tr, away, home, ou_tot, ref_total=NBA_AVG_TOTAL):
+    """Returns (ok, away_pwr, home_pwr, away_sd, home_sd, pace_delta). Power = TeamRankings season / venue / Last-3 blend.
+    Score SD scales with the square root of the total (variance grows with possessions) relative to the league-average total."""
+    sd = round(float(NBA_TEAM_SD * np.clip(np.sqrt(ou_tot / max(ref_total, 1.0)), 0.93, 1.07)), 1)
     ap = hp = None
     pdlt = 0.0
     w3 = NBA_L3_WEIGHT
@@ -1841,7 +1905,7 @@ def run_nba_sim(am, hm, a_sd, h_sd, corr, z1, z2, rng, n_sims):
         sa[ties] += np.where(sh[ties] == sa[ties], 1.0, 0.0)
     return sa, sh
 
-def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, corr, rest_lbl, a_inj, h_inj, rng=None, n_sims=10000, ctx=None):
+def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, script_lbl, rest_lbl, a_inj, h_inj, rng=None, n_sims=10000, ctx=None):
     """Full NBA run: model + market-only baseline on the same draws; returns the result dict the cards and GameLog use."""
     rng = rng if rng is not None else np.random.default_rng()
     a_sprd = 0.0 - h_sprd
@@ -1852,13 +1916,15 @@ def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, corr,
     rest_a, rest_h = NBA_REST_ADJ[rest_lbl]
     a_net = NBA_INJ_OWN[a_inj] + NBA_INJ_OPP[h_inj]
     h_net = NBA_INJ_OWN[h_inj] + NBA_INJ_OPP[a_inj]
-    a_sd_eff, h_sd_eff = a_sd * NBA_INJ_SDM[a_inj], h_sd * NBA_INJ_SDM[h_inj]
+    corr, sdm = NBA_SCRIPT_CORR[script_lbl], NBA_SCRIPT_SDM[script_lbl]
+    a_sd_b, h_sd_b = a_sd * sdm, h_sd * sdm            # script is a shape choice, so the market-only baseline uses it too
+    a_sd_eff, h_sd_eff = a_sd_b * NBA_INJ_SDM[a_inj], h_sd_b * NBA_INJ_SDM[h_inj]
     vw = 0.85
     am = max(80.0, vw * a_veg + (1 - vw) * a_pwr + rest_a + a_net)
     hm = max(80.0, vw * h_veg + (1 - vw) * h_pwr + rest_h + h_net)
     z1, z2 = rng.standard_normal(n_sims), rng.standard_normal(n_sims)
     sa, sh = run_nba_sim(am, hm, a_sd_eff, h_sd_eff, corr, z1, z2, rng, n_sims)
-    sa_n, sh_n = run_nba_sim(a_veg, h_veg, a_sd, h_sd, corr, z1, z2, rng, n_sims)
+    sa_n, sh_n = run_nba_sim(a_veg, h_veg, a_sd_b, h_sd_b, corr, z1, z2, rng, n_sims)
     base_ac, base_ov = cover_over_pcts(sa_n, sh_n, h_sprd, ou_tot)
     shift_ats = float(np.clip(base_ac - 50.0, -8.0, 8.0))
     shift_tot = float(np.clip(base_ov - 50.0, -8.0, 8.0))
@@ -1907,7 +1973,7 @@ def _nba_set_lines(away, home):
 def _nba_reset_for_matchup(away, home):
     st.session_state["nba_res"] = None
     st.session_state["nba_rest_sel"] = NBA_REST_LABELS[0]
-    st.session_state["nba_corr_sel"] = 0.35
+    st.session_state["nba_corr_sel"] = NBA_SCRIPT_LABELS[0]
     st.session_state["nba_a_inj_sel"] = NBA_NEUTRAL_INJ
     st.session_state["nba_h_inj_sel"] = NBA_NEUTRAL_INJ
     _nba_set_lines(away, home)
@@ -1929,7 +1995,7 @@ def _nba_on_slate_change():
 
 def _nba_reset_all():
     for k, v in (("nba_res", None), ("nba_away_sel", None), ("nba_home_sel", None), ("nba_slate_sel", None),
-                 ("nba_rest_sel", NBA_REST_LABELS[0]), ("nba_corr_sel", 0.35),
+                 ("nba_rest_sel", NBA_REST_LABELS[0]), ("nba_corr_sel", NBA_SCRIPT_LABELS[0]),
                  ("nba_a_inj_sel", NBA_NEUTRAL_INJ), ("nba_h_inj_sel", NBA_NEUTRAL_INJ),
                  ("nba_spr_in", NBA_DEFAULT_SPREAD), ("nba_tot_in", NBA_DEFAULT_TOTAL),
                  ("nba_line_src", "manual"), ("_nba_line_loaded", None)):
@@ -2048,9 +2114,9 @@ NBA_HOW_TEXT = """
     ### How the NBA Simulator Works
     * **Same workflow as NFL:** Quick-Load a game from today's ESPN slate (or pick two teams), review the line, run 10,000 trials, and log and grade the game. Tiers, break-even (`52.4%`) and the neutral-first rule are identical.
     * **85/15 Market Blend:** 85% of each team's expected score comes from the Vegas line and total; 15% comes from TeamRankings points scored and allowed (season, home/away split, and a lighter Last-3 weight because 3 NBA games is a small sample).
-    * **NBA Score Shape:** Scores are close to bell-shaped (no key numbers like the NFL). Each team's score has a standard deviation of about `10.5` points and the two teams are positively correlated, which gives a margin standard deviation of about `12` points, in line with commonly used NBA values. Ties go to simulated overtime periods.
+    * **NBA Score Shape:** Scores are close to bell-shaped (no key numbers like the NFL). Each team's score has a standard deviation of about `10.5` points (scaled by the square root of the game total versus the day's average total) and the two teams are positively correlated, which gives a margin standard deviation of about `12` points, in line with commonly used NBA values. Ties go to simulated overtime periods.
     * **Rest instead of Weather:** The dropdown replaces weather. The app checks yesterday's ESPN scoreboard for back-to-backs. The `-1.5` back-to-back value is a hand-set guess, and markets already price rest, so leave it neutral unless you have a reason.
-    * **Game Script:** Normal, Shootout, Grind or Blowout sets how strongly the two teams' scores move together. It changes the spread of outcomes, not the average.
+    * **Game Script:** Normal, Shootout, Grind or Blowout sets how strongly the two teams' scores move together and nudges how wide the scoring swings are (Grind a little tighter, Shootout a little wider, Blowout lowers the correlation). It changes the spread of outcomes, not the average. These values are hand-set, not fitted.
     * **Injuries:** ESPN's injury report plus each player's minutes and points per game (from ESPN) classify players as star, starter, rotation or depth. NBA injury news reaches the line fast, so the suggestion only offers a score deduction when the report is new. Otherwise it suggests a variance-only option. All presets are hand-set guesses, not fitted to data. If minutes data can't be matched, the card says so.
     * **Bias Correction:** Every run also simulates a market-only game on the same random draws and subtracts that baseline's lean from Cover %, Over % and Under %. Moneyline % and projected scores are not corrected.
     * **GameLog:** Separate from the NFL log. Logs the rest, script and injury settings, supports ESPN auto-grade, and has the iPhone-safe CSV box. It resets when the app restarts, so export it.
@@ -2125,7 +2191,9 @@ def render_nba(banner_ph):
             else:
                 st.caption("✍️ Manual line — ESPN hasn't posted odds for this game yet. Enter or edit the spread and total.")
 
-            ok, a_pwr, h_pwr, a_sd, h_sd, pace_d = get_metrics_nba(tr, away_t, home_t, ou_tot)
+            _slate_totals = [g["total"] for g in slate["games"] if g.get("total")]
+            avg_total = float(np.mean(_slate_totals)) if len(_slate_totals) >= 3 else NBA_AVG_TOTAL
+            ok, a_pwr, h_pwr, a_sd, h_sd, pace_d = get_metrics_nba(tr, away_t, home_t, ou_tot, avg_total)
             a_sprd = 0.0 - h_sprd
             if h_sprd < 0:
                 fav_txt = f"Home Fav: {fmt(home_t)} ({h_sprd:+.1f}) | Away Dog: {fmt(away_t)} ({a_sprd:+.1f})"
@@ -2147,10 +2215,8 @@ def render_nba(banner_ph):
             _a_full, _h_full = NBA_ESPN.get(away_t, away_t), NBA_ESPN.get(home_t, home_t)
             a_plist = nba_annotate(inj_data.get(_a_full, []), g_info.get("away_gp") if g_info else None)
             h_plist = nba_annotate(inj_data.get(_h_full, []), g_info.get("home_gp") if g_info else None)
-            _slate_totals = [g["total"] for g in slate["games"] if g.get("total")]
-            avg_total = float(np.mean(_slate_totals)) if len(_slate_totals) >= 3 else NBA_AVG_TOTAL
             rest_rec_lbl, rest_rec_why = nba_rest_rec(away_t, home_t, g_info["dt"] if g_info else None)
-            s_rec_val, s_rec_lbl, s_rec_why = nba_script_rec(h_sprd, ou_tot, pace_d, avg_total)
+            s_rec_lbl, s_rec_why = nba_script_rec(h_sprd, ou_tot, pace_d, avg_total)
 
             st.markdown(
                 "<div class='neutral-banner'>🛡️ <b>Neutral first:</b> most rest, injury and script info is already in the Vegas line. "
@@ -2170,15 +2236,15 @@ def render_nba(banner_ph):
                     st.button("✅ Use recommendation (optional)", key="use_rec_nba_rest", on_click=_apply_injury_rec,
                               args=("nba_rest_sel", rest_rec_lbl), use_container_width=True)
             with w2:
-                corr = select_only(st, "Game Script", list(NBA_SCRIPT_MAP.keys()), format_func=lambda x: NBA_SCRIPT_MAP[x], key="nba_corr_sel")
+                script_sel = select_only(st, "Game Script", NBA_SCRIPT_LABELS, key="nba_corr_sel")
                 st.markdown(
                     f"<div class='live-card'><div class='live-card-hdr'>📋 Game Script</div><div class='live-body'>{s_rec_why}</div>"
                     f"<span class='live-pick'>💡 Suggested (optional): {s_rec_lbl}</span></div>",
                     unsafe_allow_html=True
                 )
-                if st.session_state.get("nba_corr_sel", 0.35) != s_rec_val:
+                if st.session_state.get("nba_corr_sel", NBA_SCRIPT_LABELS[0]) != s_rec_lbl:
                     st.button("✅ Use recommendation (optional)", key="use_rec_nba_corr", on_click=_apply_injury_rec,
-                              args=("nba_corr_sel", s_rec_val), use_container_width=True)
+                              args=("nba_corr_sel", s_rec_lbl), use_container_width=True)
             i1, i2 = st.columns(2)
             with i1:
                 a_inj = select_only(st, f"{fmt(away_t)} Injury", NBA_INJ_LABELS, key="nba_a_inj_sel")
@@ -2188,9 +2254,9 @@ def render_nba(banner_ph):
                 nba_render_injury_box(home_t, h_plist, "nba_h_inj_sel")
 
             if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True, key="nba_run"):
-                ctx = {"ctx_wind": rest_sel, "ctx_script": NBA_SCRIPT_MAP[corr], "ctx_a_inj": a_inj, "ctx_h_inj": h_inj}
+                ctx = {"ctx_wind": rest_sel, "ctx_script": script_sel, "ctx_a_inj": a_inj, "ctx_h_inj": h_inj}
                 st.session_state["nba_res"] = nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd,
-                                                           corr, rest_sel, a_inj, h_inj, ctx=ctx)
+                                                           script_sel, rest_sel, a_inj, h_inj, ctx=ctx)
 
             if st.session_state.get("nba_res"):
                 r = st.session_state["nba_res"]
@@ -2244,7 +2310,8 @@ if b_sync.button("🔄 Sync Live Data", use_container_width=True):
     st.cache_data.clear()
     st.session_state["tr_fail_ts"] = 0.0
     st.session_state.pop("_snap_fail", None)
-    for _k in ("_sb_fail_nfl", "_sb_fail_nba", "_inj_fail", "_wx_fail", "_nba_inj_fail", "_nba_stat_fail"):
+    for _k in ("_sb_fail_nfl", "_sb_fail_nba", "_inj_fail", "_wx_fail", "_nba_inj_fail", "_nba_stat_fails",
+               "_nba_stat_streak", "_nba_stat_break", "_nba_stat_err"):
         st.session_state.pop(_k, None)
     st.session_state["nba_tr_fail_ts"] = 0.0
     st.rerun()
@@ -2699,6 +2766,6 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v47. Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v48. Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
