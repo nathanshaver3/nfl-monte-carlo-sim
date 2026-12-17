@@ -1,4 +1,7 @@
-# Degen Sim Lab — app v48
+# Degen Sim Lab — app v50
+# v50: "AI Review All Cards" (Gemini + Google Search) for NFL and NBA, plus an AI Verdict column in the GameLog. Needs GEMINI_API_KEY in Streamlit Secrets.
+# v49: NBA minutes now come from ESPN's one-call season leaderboard matched by name + team (the injury feed has no usable player id); robust id fallback; clearer failure reasons.
+# v48: NBA fixes — per-player minutes lookup (no global kill-switch, tolerant parser, visible failure reason), SD scales with sqrt(total), script options carry their own variance setting.
 # v48: NBA fixes — per-player minutes lookup (no global kill-switch, tolerant parser, visible failure reason), SD scales with sqrt(total), script options carry their own variance setting.
 # v47: NBA mode (tap the NBA switch under the banner). NFL path unchanged from v46.
 # v46: failed injury/weather feeds are no longer cached (60s retry memory + visible warning); script wording and manual-line note fixed.
@@ -11,6 +14,7 @@ import numpy as np
 import re
 import pandas as pd
 import requests
+import json as _json
 from io import StringIO, BytesIO
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -1185,7 +1189,7 @@ LOG_COLS = [
     "Spread Side", "Spread Pick", "Spread Pick %", "Spread Tier",
     "Total Side", "Total Pick", "Total Pick %", "Total Tier",
     "Best Play", "Best Tier",
-    "Wind Setting", "Script Setting", "Away Injury", "Home Injury",
+    "Wind Setting", "Script Setting", "Away Injury", "Home Injury", "AI Verdict",
     "Final Away", "Final Home", "ML Result", "Spread Result", "Total Result",
     "Status", "Logged At"
 ]
@@ -1227,6 +1231,7 @@ def build_log_row(r, game_date):
         "Best Play": r["bb"], "Best Tier": r["tier_num"],
         "Wind Setting": r.get("ctx_wind", ""), "Script Setting": r.get("ctx_script", ""),
         "Away Injury": r.get("ctx_a_inj", ""), "Home Injury": r.get("ctx_h_inj", ""),
+        "AI Verdict": r.get("ai_verdict", ""),
         "Final Away": None, "Final Home": None,
         "ML Result": "", "Spread Result": "", "Total Result": "",
         "Status": "Pending", "Logged At": datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -1287,6 +1292,8 @@ def render_log_card(rw, wx_label="wind"):
     if any(ctx_bits):
         inputs_line = (f"<div class='lg-sub'>🧪 Inputs: {wx_label} {ctx_bits[0] or '—'} · script {ctx_bits[1] or '—'} · "
                        f"{rw['Away']} {ctx_bits[2] or '—'} · {rw['Home']} {ctx_bits[3] or '—'}</div>")
+    _ai = _txt(rw.get("AI Verdict"))
+    inputs_line += f"<div class='lg-sub'>🤖 AI: {_ai}</div>" if _ai else ""
     html = (
         f"<div class='lg-card'>"
         f"<div class='lg-top'><div><div class='lg-date'>📅 {rw['Game Date']}{(' · ' + _txt(rw.get('Week'))) if _txt(rw.get('Week')) else ''}</div>"
@@ -1570,6 +1577,17 @@ def load_nba_slate():
     games.sort(key=lambda g: g["dt"])
     return {"label": today.strftime('%a %b %d').replace(' 0', ' '), "games": games}
 
+def _athlete_id(ath):
+    """Best-effort ESPN athlete id from an injury-feed athlete object (id, uid, $ref or profile links)."""
+    for k in ("id", "athleteId"):
+        v = ath.get(k)
+        if v:
+            return str(v)
+    blob = " ".join(str(ath.get(k, "")) for k in ("uid", "$ref", "guid"))
+    blob += " " + " ".join(str(l.get("href", "")) for l in (ath.get("links") or []) if isinstance(l, dict))
+    m = re.search(r"(?:/athletes/|/id/|~a:)(\d+)", blob)
+    return m.group(1) if m else None
+
 def _nba_status(raw):
     s_ = str(raw).strip().lower()
     if "out" in s_:
@@ -1596,7 +1614,7 @@ def _fetch_nba_injuries():
                 ath = inj.get("athlete", {})
                 items.append({"name": ath.get("shortName") or ath.get("displayName", "Unknown"),
                               "pos": (ath.get("position") or {}).get("abbreviation", ""),
-                              "status": status, "id": ath.get("id"), "date": str(inj.get("date", ""))})
+                              "status": status, "id": _athlete_id(ath), "date": str(inj.get("date", ""))})
         data[team_obj.get("displayName", "")] = items
     if not data:
         raise ValueError("empty injury feed")
@@ -1683,6 +1701,83 @@ def _parse_nba_player_stats(j):
         return {"gp": int(gp), "mpg": mpg, "ppg": ppg}
     return None
 
+def _parse_nba_leaders(j):
+    """Rows from ESPN's season leaderboard (one call, every player): id, names, team, games played, minutes, points."""
+    if not isinstance(j, dict):
+        return []
+    names_by_cat = {}
+    for c in (j.get("categories") or []):
+        if isinstance(c, dict):
+            names_by_cat[c.get("name")] = [str(n) for n in (c.get("names") or [])]
+    rows = []
+    for row in (j.get("athletes") or []):
+        if not isinstance(row, dict):
+            continue
+        ath = row.get("athlete") or {}
+        vals = {}
+        for c in (row.get("categories") or []):
+            if not isinstance(c, dict):
+                continue
+            arr = c.get("values") or c.get("totals") or c.get("stats") or []
+            for k, v in zip(names_by_cat.get(c.get("name"), []), arr):
+                vals.setdefault(k, v)
+        mpg = _num(vals.get("avgMinutes"))
+        if mpg is None:
+            continue
+        gp = _num(vals.get("gamesPlayed"))
+        rows.append({"id": str(ath.get("id", "")), "display": str(ath.get("displayName", "")), "short": str(ath.get("shortName", "")),
+                     "team": str(ath.get("teamShortName") or ath.get("teamAbbreviation") or "").upper(),
+                     "gp": int(gp) if gp is not None else None, "mpg": mpg, "ppg": _num(vals.get("avgPoints"))})
+    return rows
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _fetch_nba_leaders():
+    url = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/statistics/byathlete"
+    params = {"region": "us", "lang": "en", "contentorigin": "espn", "isqualified": "false", "page": "1", "limit": "1000"}
+    resp = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
+    resp.raise_for_status()
+    rows = _parse_nba_leaders(resp.json())
+    if not rows:
+        raise ValueError("leaderboard layout not recognized")
+    return rows
+
+def nba_leaders():
+    """Fail-soft wrapper: [] on failure, remembered for 5 minutes, with the reason kept for the injury card."""
+    f = st.session_state.get("_nba_lead_fail")
+    if f and _time.time() - f[0] < 300.0:
+        return []
+    try:
+        return _fetch_nba_leaders()
+    except Exception as ex:
+        reason = f"leaderboard {type(ex).__name__}: {str(ex)[:60]}"
+        st.session_state["_nba_lead_fail"] = (_time.time(), reason)
+        st.session_state["_nba_stat_err"] = reason
+        return []
+
+def _name_key(s):
+    """(first initial, last name) from any name form, ignoring accents, punctuation and suffixes."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode()
+    toks = _norm_name(t).split()
+    return (toks[0][0], toks[-1]) if toks else None
+
+def _match_leader(rows, name, team_short):
+    """Matches an injury-feed player (e.g. 'Y. Hansen') to a leaderboard row by name and team."""
+    key = _name_key(name)
+    if not key or not rows:
+        return None
+    abbrs = {a.upper() for a in NBA_ABBRS.get(team_short, [])}
+    cands = [r for r in rows if key in (_name_key(r["short"]), _name_key(r["display"]))]
+    on_team = [r for r in cands if r["team"] in abbrs] if abbrs else []
+    pool = on_team or (cands if len(cands) == 1 else [])
+    if len(pool) > 1:
+        exact = [r for r in pool if _norm_name(r["short"]) == _norm_name(name) or _norm_name(r["display"]) == _norm_name(name)]
+        pool = exact if len(exact) == 1 else []
+    if len(pool) != 1:
+        return None
+    r = pool[0]
+    return {"gp": r["gp"] if r["gp"] is not None else 0, "mpg": r["mpg"], "ppg": r["ppg"]}
+
 @st.cache_data(ttl=21600, show_spinner=False)
 def _fetch_nba_player(athlete_id):
     url = f"https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{athlete_id}/stats"
@@ -1693,9 +1788,14 @@ def _fetch_nba_player(athlete_id):
         raise ValueError("stats layout not recognized")
     return prof
 
-def nba_player_profile(athlete_id):
-    """Per-player lookup. One bad player never blocks the others; only 6 failures in a row pause lookups for 5 minutes."""
+def nba_player_profile(name, team_short, athlete_id=None):
+    """Minutes/points for one player: season leaderboard by name + team first, then the per-athlete endpoint if an id exists."""
+    prof = _match_leader(nba_leaders(), name, team_short)
+    if prof:
+        return prof
     if not athlete_id:
+        if not st.session_state.get("_nba_lead_fail"):
+            st.session_state["_nba_stat_err"] = f"{name} not found in the minutes leaderboard and the injury feed gave no player id"
         return None
     aid = str(athlete_id)
     fails = st.session_state.setdefault("_nba_stat_fails", {})
@@ -1735,14 +1835,14 @@ def _is_fresh(date_str, hours=30):
     except Exception:
         return False
 
-def nba_annotate(plist, team_gp=None):
+def nba_annotate(plist, team_gp=None, team_short=None):
     """Adds role (by minutes/points), season availability and report freshness to each Out/Doubtful player."""
     out = []
     for p in plist:
         q = dict(p)
         q["avail"], q["role"] = "n/a", None
         if q["status"] in ("Out", "Doubtful"):
-            prof = nba_player_profile(q.get("id"))
+            prof = nba_player_profile(q.get("name"), team_short, q.get("id"))
             if prof is None:
                 q["avail"] = "unknown"
             else:
@@ -2102,7 +2202,7 @@ def render_nba_log_tab():
                     if c not in up_df.columns:
                         up_df[c] = None
                 up_df = up_df[LOG_COLS].fillna({"ML Result": "", "Spread Result": "", "Total Result": "", "Week": "",
-                                                 "Wind Setting": "", "Script Setting": "", "Away Injury": "", "Home Injury": ""})
+                                                 "Wind Setting": "", "Script Setting": "", "Away Injury": "", "Home Injury": "", "AI Verdict": ""})
                 cur = st.session_state[LK]
                 up_df = up_df[~up_df["ID"].isin(cur["ID"])]
                 st.session_state[LK] = pd.concat([cur, up_df], ignore_index=True)
@@ -2117,8 +2217,9 @@ NBA_HOW_TEXT = """
     * **NBA Score Shape:** Scores are close to bell-shaped (no key numbers like the NFL). Each team's score has a standard deviation of about `10.5` points (scaled by the square root of the game total versus the day's average total) and the two teams are positively correlated, which gives a margin standard deviation of about `12` points, in line with commonly used NBA values. Ties go to simulated overtime periods.
     * **Rest instead of Weather:** The dropdown replaces weather. The app checks yesterday's ESPN scoreboard for back-to-backs. The `-1.5` back-to-back value is a hand-set guess, and markets already price rest, so leave it neutral unless you have a reason.
     * **Game Script:** Normal, Shootout, Grind or Blowout sets how strongly the two teams' scores move together and nudges how wide the scoring swings are (Grind a little tighter, Shootout a little wider, Blowout lowers the correlation). It changes the spread of outcomes, not the average. These values are hand-set, not fitted.
-    * **Injuries:** ESPN's injury report plus each player's minutes and points per game (from ESPN) classify players as star, starter, rotation or depth. NBA injury news reaches the line fast, so the suggestion only offers a score deduction when the report is new. Otherwise it suggests a variance-only option. All presets are hand-set guesses, not fitted to data. If minutes data can't be matched, the card says so.
+    * **Injuries:** ESPN's injury report plus each player's minutes and points per game (from ESPN's season leaderboard, matched by name and team) classify players as star, starter, rotation or depth. NBA injury news reaches the line fast, so the suggestion only offers a score deduction when the report is new. Otherwise it suggests a variance-only option. All presets are hand-set guesses, not fitted to data. If minutes data can't be matched, the card says so.
     * **Bias Correction:** Every run also simulates a market-only game on the same random draws and subtracts that baseline's lean from Cover %, Over % and Under %. Moneyline % and projected scores are not corrected.
+    * **AI Review:** After a run, one tap sends the cards and result to Gemini with Google Search for a second opinion (agree / disagree / unsure per card, plus an overall confirm / downgrade / pass). It can only pick presets that already exist, never changes your settings on its own, can't see line movement, and can be wrong. The verdict is saved in the GameLog so you can check later whether it helped.
     * **GameLog:** Separate from the NFL log. Logs the rest, script and injury settings, supports ESPN auto-grade, and has the iPhone-safe CSV box. It resets when the app restarts, so export it.
     * **Not fitted to data:** The model constants (score SD, correlation, rest and injury values) are reasonable starting points and are not tuned on NBA results. Treat the first few weeks as testing.
     """
@@ -2213,8 +2314,8 @@ def render_nba(banner_ph):
             )
 
             _a_full, _h_full = NBA_ESPN.get(away_t, away_t), NBA_ESPN.get(home_t, home_t)
-            a_plist = nba_annotate(inj_data.get(_a_full, []), g_info.get("away_gp") if g_info else None)
-            h_plist = nba_annotate(inj_data.get(_h_full, []), g_info.get("home_gp") if g_info else None)
+            a_plist = nba_annotate(inj_data.get(_a_full, []), g_info.get("away_gp") if g_info else None, away_t)
+            h_plist = nba_annotate(inj_data.get(_h_full, []), g_info.get("home_gp") if g_info else None, home_t)
             rest_rec_lbl, rest_rec_why = nba_rest_rec(away_t, home_t, g_info["dt"] if g_info else None)
             s_rec_lbl, s_rec_why = nba_script_rec(h_sprd, ou_tot, pace_d, avg_total)
 
@@ -2253,6 +2354,25 @@ def render_nba(banner_ph):
                 h_inj = select_only(st, f"{fmt(home_t)} Injury", NBA_INJ_LABELS, key="nba_h_inj_sel")
                 nba_render_injury_box(home_t, h_plist, "nba_h_inj_sel")
 
+            ai_cards = [
+                {"id": "rest", "title": "Rest / Schedule", "sel_key": "nba_rest_sel", "current": rest_sel, "suggested": rest_rec_lbl,
+                 "why": rest_rec_why, "opts": {x: x for x in NBA_REST_LABELS}},
+                {"id": "script", "title": "Game Script", "sel_key": "nba_corr_sel", "current": script_sel, "suggested": s_rec_lbl,
+                 "why": s_rec_why, "opts": {x: x for x in NBA_SCRIPT_LABELS}},
+                {"id": "away_injury", "title": f"{fmt(away_t)} Injury", "sel_key": "nba_a_inj_sel", "current": a_inj,
+                 "suggested": nba_suggest_preset(a_plist)[0], "why": nba_suggest_preset(a_plist)[1], "opts": {x: x for x in NBA_INJ_LABELS}},
+                {"id": "home_injury", "title": f"{fmt(home_t)} Injury", "sel_key": "nba_h_inj_sel", "current": h_inj,
+                 "suggested": nba_suggest_preset(h_plist)[0], "why": nba_suggest_preset(h_plist)[1], "opts": {x: x for x in NBA_INJ_LABELS}},
+            ]
+            ai_facts = [
+                f"League: NBA ({slate['label']})",
+                f"Tip-off: {tip}",
+                f"League-average total on today's slate: {avg_total:.1f}; pace difference for this matchup: {pace_d:+.2f} possessions",
+                f"{fmt(away_t)} injuries: {ai_inj_summary(a_plist)}",
+                f"{fmt(home_t)} injuries: {ai_inj_summary(h_plist)}",
+                f"Rest note: {rest_rec_why}",
+            ]
+
             if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True, key="nba_run"):
                 ctx = {"ctx_wind": rest_sel, "ctx_script": script_sel, "ctx_a_inj": a_inj, "ctx_h_inj": h_inj}
                 st.session_state["nba_res"] = nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd,
@@ -2280,13 +2400,14 @@ def render_nba(banner_ph):
                     unsafe_allow_html=True
                 )
                 st.progress(min(1.0, max(0.0, r["bp"] / 100.0)))
+                render_ai_review("NBA", "nba", r, ai_facts, ai_cards, fmt)
                 with st.expander("📋 Copy X / Twitter Post"):
                     _post = build_tweet(r, "", "🏀", "NBA")
                     st.code(_post, language="text")
                     st.caption(f"{_x_len(_post)}/280 · tap the copy icon on the box, then paste into X.")
                 if st.button("📝 Log Game", use_container_width=True, key="nba_log_btn"):
                     _d = (g_info["dt"].astimezone(ET_ZONE).date() if g_info else datetime.now(ET_ZONE).date()).strftime("%Y-%m-%d")
-                    new_row = build_log_row(r, _d)
+                    new_row = build_log_row({**r, "ai_verdict": ai_verdict_text("nba", r, ai_cards)}, _d)
                     gl = st.session_state["nba_gamelog"]
                     gl = gl[gl["ID"] != new_row["ID"]]
                     st.session_state["nba_gamelog"] = pd.concat([gl, pd.DataFrame([new_row])[LOG_COLS]], ignore_index=True)
@@ -2295,6 +2416,224 @@ def render_nba(banner_ph):
         render_nba_log_tab()
     with tab_how:
         st.markdown(NBA_HOW_TEXT)
+
+# ===================== v50: AI REVIEW (Gemini + Google Search) =====================
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
+
+def _secret(name, default=None):
+    try:
+        v = st.secrets.get(name, default)
+    except Exception:
+        return default
+    return default if v in (None, "") else v
+
+def _gemini_pick_model(key):
+    """Used only if the configured model name isn't found: picks a stable Flash model this key can use."""
+    resp = requests.get(f"{GEMINI_BASE}/models", params={"pageSize": 100},
+                        headers={"x-goog-api-key": key}, timeout=15)
+    resp.raise_for_status()
+    names = []
+    for m in resp.json().get("models", []):
+        n = str(m.get("name", "")).replace("models/", "")
+        if ("flash" in n and "generateContent" in (m.get("supportedGenerationMethods") or [])
+                and not any(x in n for x in ("lite", "image", "tts", "live", "audio", "embedding"))):
+            names.append(n)
+    stable = [n for n in names if not any(x in n for x in ("preview", "exp"))]
+    pool = stable or names
+    if not pool:
+        raise ValueError("no Flash model is available to this key")
+    return sorted(pool)[-1]
+
+def _gemini_generate(prompt, key, model):
+    body = {"contents": [{"parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
+            "generationConfig": {"temperature": 0.2}}
+    headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+    resp = None
+    for attempt in (0, 1):
+        resp = requests.post(f"{GEMINI_BASE}/models/{model}:generateContent", headers=headers, json=body, timeout=75)
+        if resp.status_code == 404 and attempt == 0:
+            model = _gemini_pick_model(key)
+            continue
+        break
+    if resp.status_code != 200:
+        try:
+            msg = str(resp.json().get("error", {}).get("message", ""))[:160]
+        except Exception:
+            msg = ""
+        if resp.status_code == 429:
+            msg = "free-tier limit reached; wait a minute and try again. " + msg
+        raise RuntimeError(f"Gemini HTTP {resp.status_code}: {msg}".strip().replace(key, "***"))
+    cands = (resp.json().get("candidates") or [])
+    if not cands:
+        raise ValueError("Gemini returned no answer (blocked or empty)")
+    parts = (cands[0].get("content") or {}).get("parts") or []
+    text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
+    if not text.strip():
+        raise ValueError("Gemini returned an empty answer")
+    sources, seen = [], set()
+    for ch in ((cands[0].get("groundingMetadata") or {}).get("groundingChunks") or []):
+        w = ch.get("web") or {}
+        uri = w.get("uri")
+        if uri and uri not in seen:
+            seen.add(uri)
+            sources.append((str(w.get("title") or uri)[:80], uri))
+    return {"text": text, "sources": sources[:5], "model": model}
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def _gemini_call(prompt, model):
+    key = _secret("GEMINI_API_KEY")
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY not found in Secrets")
+    return _gemini_generate(prompt, str(key).strip(), model)
+
+def _extract_json(text):
+    t = re.sub(r"^```(?:json)?|```$", "", str(text).strip(), flags=re.M).strip()
+    i, j = t.find("{"), t.rfind("}")
+    if i < 0 or j <= i:
+        raise ValueError("reply had no JSON")
+    return _json.loads(t[i:j + 1])
+
+def _plain(s):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", str(s))).strip()
+
+def ai_inj_summary(plist):
+    out = []
+    for p in plist[:8]:
+        bits = [f"{p.get('name')} ({p.get('pos', '')}) {p.get('status')}"]
+        if p.get("role"):
+            extra = p["role"]
+            if p.get("mpg") is not None:
+                extra += f", {p['mpg']:.0f} mpg"
+            if p.get("share") is not None:
+                extra += f", {p['share']:.0f}% snaps"
+            bits.append(f"[{extra}]")
+        if p.get("avail") in ("long", "recent", "new"):
+            bits.append(f"[{p['avail']}]")
+        if p.get("fresh"):
+            bits.append("[report is new]")
+        out.append(" ".join(bits))
+    return "; ".join(out) if out else "none listed"
+
+def ai_pick_options(r, disp=None):
+    d = disp or (lambda x: x)
+    return [f"{d(r['at'])} {r['as']:+.1f}", f"{d(r['ht'])} {r['hs']:+.1f}", f"Over {r['ou']}", f"Under {r['ou']}", "PASS"]
+
+def _ai_prompt(sport, r, facts, cards, picks):
+    today = datetime.now(PT_ZONE).strftime("%A %B %d, %Y")
+    L = [
+        f"You are a skeptical sports-betting analyst giving a SECOND OPINION on a Monte Carlo simulator's recommendation cards. Today is {today} (US Pacific).",
+        f"Game: {r['at']} @ {r['ht']} ({sport}). Vegas: home spread {r['hs']:+.1f}, total {r['ou']}.",
+        "",
+        "RULES:",
+        "- Use Google Search to look for news from the last 48 hours on these teams and players (injury status, lineups, rest, weather). Do not rely on memory for current-season facts.",
+        "- The Vegas line already contains most public information. Adjusting a card is justified only for news that is very recent AND probably not yet in the line. News older than about a day, or widely reported, should be treated as priced in (choose the neutral or 'Priced In' option).",
+        "- For each card you may ONLY choose a preset from that card's allowed list, copied exactly. Otherwise leave the preset empty.",
+        "- If you cannot find evidence, answer 'unsure'. Never invent players, injuries, quotes, dates or numbers.",
+        "- You cannot see line movement or the closing line; do not claim to know the line is soft or sharp.",
+        "- Reply with ONE JSON object only, no markdown.",
+        "",
+        "SIMULATOR RESULT:",
+        f"- Projected score {r['at']} {r['pa']:.1f} - {r['ht']} {r['ph']:.1f}; model home line {r['ps']:+.1f}; model total {r['pt']:.1f}",
+        f"- Cover %: {r['at']} {r['ac']:.1f} / {r['ht']} {r['hc']:.1f}; Over {r['ov']:.1f} / Under {r['un']:.1f}",
+        f"- Best play: {r['bb']} at {r['bp']:.1f}% ({r['tr']}); break-even is 52.4%, Tier 2 starts at 53.5%, Tier 1 at 56%",
+        "",
+        "FACTS:",
+    ] + [f"- {_plain(x)}" for x in facts] + ["", "CARDS:"]
+    for c in cards:
+        L.append(f"- id={c['id']} | {c['title']} | current setting: {c['current']} | app suggests: {c['suggested']} | app reason: {_plain(c['why'])[:300]}")
+        L.append(f"  allowed presets: {' ; '.join(c['opts'].keys())}")
+    L += ["", f"ALLOWED PICKS: {' ; '.join(picks)}", "",
+          "JSON SHAPE:",
+          '{"cards":{"<card id>":{"verdict":"agree|disagree|unsure","preset":"<exact allowed text or empty>","reason":"<=200 chars"}},'
+          '"overall":{"action":"confirm|downgrade|pass|unsure","pick":"<one allowed pick>","confidence":"low|medium|high","reason":"<=300 chars"},'
+          '"news":["<=4 short items, each with the date it was reported"]}',
+          "'confirm' = the evidence supports the simulator's best play as shown; 'downgrade' = the play is weaker than shown; 'pass' = no bet."]
+    return "\n".join(L)
+
+def _ai_validate(obj, cards, picks):
+    out = {"cards": {}, "news": [], "overall": {}}
+    oc = obj.get("cards") if isinstance(obj.get("cards"), dict) else {}
+    for c in cards:
+        x = oc.get(c["id"]) if isinstance(oc.get(c["id"]), dict) else {}
+        verdict = str(x.get("verdict", "unsure")).strip().lower()
+        if verdict not in ("agree", "disagree", "unsure"):
+            verdict = "unsure"
+        preset = str(x.get("preset", "")).strip()
+        if verdict != "disagree" or preset not in c["opts"] or preset == c["current"]:
+            preset = ""
+        out["cards"][c["id"]] = {"verdict": verdict, "preset": preset, "reason": _plain(x.get("reason", ""))[:240]}
+    o = obj.get("overall") if isinstance(obj.get("overall"), dict) else {}
+    action = str(o.get("action", "unsure")).strip().lower()
+    if action not in ("confirm", "downgrade", "pass", "unsure"):
+        action = "unsure"
+    conf = str(o.get("confidence", "low")).strip().lower()
+    if conf not in ("low", "medium", "high"):
+        conf = "low"
+    pick = str(o.get("pick", "")).strip()
+    pick = pick if pick in picks else ""
+    if action == "pass":
+        pick = "PASS"
+    out["overall"] = {"action": action, "confidence": conf, "pick": pick, "reason": _plain(o.get("reason", ""))[:400]}
+    news = obj.get("news") if isinstance(obj.get("news"), list) else []
+    out["news"] = [_plain(n)[:220] for n in news[:5] if str(n).strip()]
+    return out
+
+def _ai_sig(r, cards):
+    return (r["at"], r["ht"], r["hs"], r["ou"], r["bb"], round(r["bp"], 1), tuple(str(c["current"]) for c in cards))
+
+def ai_verdict_text(prefix, r, cards):
+    """Compact AI verdict for the GameLog; empty if no review exists for the current result and settings."""
+    ai = st.session_state.get(f"{prefix}_ai")
+    if not ai or ai.get("sig") != _ai_sig(r, cards):
+        return ""
+    o = ai["res"]["overall"]
+    s_ = f"{o['action']}/{o['confidence']}" + (f" → {o['pick']}" if o.get("pick") else "")
+    dis = [cid for cid, v in ai["res"]["cards"].items() if v["verdict"] == "disagree"]
+    return s_ + (f" | disagrees: {','.join(dis)}" if dis else "")
+
+def render_ai_review(sport, prefix, r, facts, cards, disp=None):
+    st.markdown("#### 🤖 AI Review")
+    key = _secret("GEMINI_API_KEY")
+    if not key:
+        st.info("To turn on AI Review, add GEMINI_API_KEY to your app's Secrets (Settings → Secrets).")
+        return
+    picks = ai_pick_options(r, disp)
+    sig = _ai_sig(r, cards)
+    if st.button("🤖 AI Review All Cards (Gemini + Google Search)", use_container_width=True, key=f"{prefix}_ai_btn"):
+        st.session_state.pop(f"{prefix}_ai_err", None)
+        try:
+            with st.spinner("Asking Gemini and searching for recent news..."):
+                model = str(_secret("GEMINI_MODEL", GEMINI_DEFAULT_MODEL))
+                raw = _gemini_call(_ai_prompt(sport, r, facts, cards, picks), model)
+                res = _ai_validate(_extract_json(raw["text"]), cards, picks)
+            st.session_state[f"{prefix}_ai"] = {"sig": sig, "res": res, "sources": raw["sources"], "model": raw["model"]}
+        except Exception as ex:
+            st.session_state[f"{prefix}_ai_err"] = f"{type(ex).__name__}: {str(ex)[:220]}".replace(str(key), "***")
+    if st.session_state.get(f"{prefix}_ai_err"):
+        st.warning(f"AI Review didn't complete — {st.session_state[f'{prefix}_ai_err']}")
+    ai = st.session_state.get(f"{prefix}_ai")
+    if not ai:
+        return
+    if ai["sig"] != sig:
+        st.caption("The result or settings changed since the last AI review. Tap the button again to refresh it.")
+        return
+    res, o = ai["res"], ai["res"]["overall"]
+    head = {"confirm": ("success", "✅ Confirms the simulator"), "downgrade": ("warning", "⬇️ Downgrade — weaker than it looks"),
+            "pass": ("warning", "🚫 Pass"), "unsure": ("info", "❔ Unsure")}[o["action"]]
+    getattr(st, head[0])(f"**{head[1]}** · confidence {o['confidence']}" + (f" · pick: **{o['pick']}**" if o["pick"] else "") + (f"\n\n{o['reason']}" if o["reason"] else ""))
+    icon = {"agree": "✅", "disagree": "⚠️", "unsure": "❔"}
+    for c in cards:
+        v = res["cards"][c["id"]]
+        st.markdown(f"{icon[v['verdict']]} **{c['title']}** — {v['verdict']}" + (f": {v['reason']}" if v["reason"] else ""))
+        if v["preset"]:
+            st.button(f"Use AI preset: {v['preset']}", key=f"{prefix}_ai_use_{c['id']}", on_click=_apply_injury_rec,
+                      args=(c["sel_key"], c["opts"][v["preset"]]), use_container_width=True)
+    if res["news"]:
+        st.markdown("**Recent news it found:**\n" + "\n".join(f"- {n}" for n in res["news"]))
+    if ai["sources"]:
+        st.markdown("**Sources:** " + " · ".join(f"[{t}]({u})" for t, u in ai["sources"]))
+    st.caption(f"Second opinion from {ai['model']} with Google Search. It can be wrong, can't see line movement, and never changes your settings by itself.")
 
 if "gamelog" not in st.session_state or list(st.session_state.gamelog.columns) != LOG_COLS:
     st.session_state.gamelog = pd.DataFrame(columns=LOG_COLS)
@@ -2311,7 +2650,7 @@ if b_sync.button("🔄 Sync Live Data", use_container_width=True):
     st.session_state["tr_fail_ts"] = 0.0
     st.session_state.pop("_snap_fail", None)
     for _k in ("_sb_fail_nfl", "_sb_fail_nba", "_inj_fail", "_wx_fail", "_nba_inj_fail", "_nba_stat_fails",
-               "_nba_stat_streak", "_nba_stat_break", "_nba_stat_err"):
+               "_nba_stat_streak", "_nba_stat_break", "_nba_stat_err", "_nba_lead_fail"):
         st.session_state.pop(_k, None)
     st.session_state["nba_tr_fail_ts"] = 0.0
     st.rerun()
@@ -2516,6 +2855,25 @@ with tab_sim:
         a_sd_eff = a_sd * INJ_SDM[a_inj_lbl]
         h_sd_eff = h_sd * INJ_SDM[h_inj_lbl]
 
+        ai_cards = [
+            {"id": "weather", "title": "Weather / Wind", "sel_key": "wind_sel", "current": w_map[wind], "suggested": wx_info["rec_lbl"],
+             "why": _wx_why, "opts": {v: k for k, v in w_map.items()}},
+            {"id": "script", "title": "Game Script", "sel_key": "corr_sel", "current": s_map[corr], "suggested": s_rec_lbl,
+             "why": s_rec_why, "opts": {v: k for k, v in s_map.items()}},
+            {"id": "away_injury", "title": f"{away_t} Injury", "sel_key": "a_inj_sel", "current": a_inj_lbl, "suggested": a_rec_preset,
+             "why": _a_why, "opts": {x: x for x in INJ_LABELS}},
+            {"id": "home_injury", "title": f"{home_t} Injury", "sel_key": "h_inj_sel", "current": h_inj_lbl, "suggested": h_rec_preset,
+             "why": _h_why, "opts": {x: x for x in INJ_LABELS}},
+        ]
+        ai_facts = [
+            f"League: NFL {week_for_game}".strip(),
+            f"Kickoff: {wx_info['kickoff_display']} at {wx_info['venue']}",
+            f"Forecast note: {wx_info['why']}",
+            f"Pace difference vs league average: {pace_d:+.2f} seconds per play (positive = slower)",
+            f"{away_t} injuries: {ai_inj_summary(a_plist)}",
+            f"{home_t} injuries: {ai_inj_summary(h_plist)}",
+        ]
+
         if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True):
             rng = np.random.default_rng()
             n_sims = 10000
@@ -2617,6 +2975,7 @@ with tab_sim:
                 unsafe_allow_html=True
             )
             st.progress(min(1.0, max(0.0, r['bp'] / 100.0)))
+            render_ai_review("NFL", "nfl", r, ai_facts, ai_cards)
 
             with st.expander("📋 Copy X / Twitter Post"):
                 _post = build_tweet(r, r.get("week", ""))
@@ -2624,7 +2983,7 @@ with tab_sim:
                 st.caption(f"{_x_len(_post)}/280 · tap the copy icon on the box, then paste into X.")
 
             if st.button("📝 Log Game", use_container_width=True):
-                new_row = build_log_row(r, auto_d.strftime("%Y-%m-%d"))
+                new_row = build_log_row({**r, "ai_verdict": ai_verdict_text("nfl", r, ai_cards)}, auto_d.strftime("%Y-%m-%d"))
                 gl = st.session_state.gamelog
                 gl = gl[gl["ID"] != new_row["ID"]]
                 st.session_state.gamelog = pd.concat([gl, pd.DataFrame([new_row])[LOG_COLS]], ignore_index=True)
@@ -2734,7 +3093,7 @@ with tab_log:
                     if c not in up_df.columns:
                         up_df[c] = None
                 up_df = up_df[LOG_COLS].fillna({"ML Result": "", "Spread Result": "", "Total Result": "", "Week": "",
-                                                 "Wind Setting": "", "Script Setting": "", "Away Injury": "", "Home Injury": ""})
+                                                 "Wind Setting": "", "Script Setting": "", "Away Injury": "", "Home Injury": "", "AI Verdict": ""})
                 cur = st.session_state.gamelog
                 up_df = up_df[~up_df["ID"].isin(cur["ID"])]
                 st.session_state.gamelog = pd.concat([cur, up_df], ignore_index=True)
@@ -2766,6 +3125,6 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v48. Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v50. After a run, tap **🤖 AI Review All Cards** for a Gemini + Google Search second opinion (needs `GEMINI_API_KEY` in Secrets). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
