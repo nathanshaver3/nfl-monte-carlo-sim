@@ -1,4 +1,6 @@
-# Degen Sim Lab — app v50
+# Degen Sim Lab — app v51
+# v51: AI Review works on the FREE Gemini tier (Google Search is now optional via GEMINI_SEARCH), feeds the AI ESPN injury notes + team headlines, and gives accurate quota-error messages.
+# v50: "AI Review All Cards" (Gemini + Google Search) for NFL and NBA, plus an AI Verdict column in the GameLog. Needs GEMINI_API_KEY in Streamlit Secrets.
 # v50: "AI Review All Cards" (Gemini + Google Search) for NFL and NBA, plus an AI Verdict column in the GameLog. Needs GEMINI_API_KEY in Streamlit Secrets.
 # v49: NBA minutes now come from ESPN's one-call season leaderboard matched by name + team (the injury feed has no usable player id); robust id fallback; clearer failure reasons.
 # v48: NBA fixes — per-player minutes lookup (no global kill-switch, tolerant parser, visible failure reason), SD scales with sqrt(total), script options carry their own variance setting.
@@ -568,6 +570,7 @@ def _parse_scoreboard(j, sport="nfl"):
         home_ab = away_ab = ""
         home_score = away_score = None
         home_gp = away_gp = None
+        home_id = away_id = ""
         for c in comp.get("competitors", []) or []:
             tm = c.get("team") or {}
             short = name_map.get(tm.get("displayName", ""))
@@ -577,8 +580,10 @@ def _parse_scoreboard(j, sport="nfl"):
                 sc = None
             if c.get("homeAway") == "home":
                 home_short, home_ab, home_score, home_gp = short, str(tm.get("abbreviation", "")), sc, _record_games(c)
+                home_id = str(tm.get("id", ""))
             elif c.get("homeAway") == "away":
                 away_short, away_ab, away_score, away_gp = short, str(tm.get("abbreviation", "")), sc, _record_games(c)
+                away_id = str(tm.get("id", ""))
         if not (home_short and away_short and dt_utc_str):
             continue
         try:
@@ -594,7 +599,7 @@ def _parse_scoreboard(j, sport="nfl"):
             "home_spread": h_sprd, "total": tot,
             "completed": bool(stype.get("completed")), "state": str(stype.get("state", "")),
             "away_score": away_score, "home_score": home_score,
-            "away_gp": away_gp, "home_gp": home_gp,
+            "away_gp": away_gp, "home_gp": home_gp, "away_id": away_id, "home_id": home_id,
         })
     games.sort(key=lambda g: g["dt"])
     return sched, {"label": _week_label(week_n, season_t) if sport == "nfl" else "", "games": games}
@@ -833,7 +838,8 @@ def _fetch_injuries():
                 ath = inj.get("athlete", {})
                 name = ath.get("shortName") or ath.get("displayName", "Unknown")
                 pos = ath.get("position", {}).get("abbreviation", "")
-                items.append({"name": name, "pos": pos, "status": status, "id": ath.get("id"), "date": str(inj.get("date", ""))})
+                items.append({"name": name, "pos": pos, "status": status, "id": ath.get("id"), "date": str(inj.get("date", "")),
+                              "note": str(inj.get("shortComment") or inj.get("longComment") or "").strip()[:220]})
         data[t_name] = items
     if not data:
         raise ValueError("empty injury feed")
@@ -1614,7 +1620,8 @@ def _fetch_nba_injuries():
                 ath = inj.get("athlete", {})
                 items.append({"name": ath.get("shortName") or ath.get("displayName", "Unknown"),
                               "pos": (ath.get("position") or {}).get("abbreviation", ""),
-                              "status": status, "id": _athlete_id(ath), "date": str(inj.get("date", ""))})
+                              "status": status, "id": _athlete_id(ath), "date": str(inj.get("date", "")),
+                              "note": str(inj.get("shortComment") or inj.get("longComment") or "").strip()[:220]})
         data[team_obj.get("displayName", "")] = items
     if not data:
         raise ValueError("empty injury feed")
@@ -2219,7 +2226,7 @@ NBA_HOW_TEXT = """
     * **Game Script:** Normal, Shootout, Grind or Blowout sets how strongly the two teams' scores move together and nudges how wide the scoring swings are (Grind a little tighter, Shootout a little wider, Blowout lowers the correlation). It changes the spread of outcomes, not the average. These values are hand-set, not fitted.
     * **Injuries:** ESPN's injury report plus each player's minutes and points per game (from ESPN's season leaderboard, matched by name and team) classify players as star, starter, rotation or depth. NBA injury news reaches the line fast, so the suggestion only offers a score deduction when the report is new. Otherwise it suggests a variance-only option. All presets are hand-set guesses, not fitted to data. If minutes data can't be matched, the card says so.
     * **Bias Correction:** Every run also simulates a market-only game on the same random draws and subtracts that baseline's lean from Cover %, Over % and Under %. Moneyline % and projected scores are not corrected.
-    * **AI Review:** After a run, one tap sends the cards and result to Gemini with Google Search for a second opinion (agree / disagree / unsure per card, plus an overall confirm / downgrade / pass). It can only pick presets that already exist, never changes your settings on its own, can't see line movement, and can be wrong. The verdict is saved in the GameLog so you can check later whether it helped.
+    * **AI Review:** After a run, one tap sends the cards, result, ESPN injury notes and recent team headlines to Gemini for a second opinion (agree / disagree / unsure per card, plus an overall confirm / downgrade / pass). It can only pick presets that already exist, never changes your settings on its own, can't see line movement, and can be wrong. The verdict is saved in the GameLog so you can check later whether it helped.
     * **GameLog:** Separate from the NFL log. Logs the rest, script and injury settings, supports ESPN auto-grade, and has the iPhone-safe CSV box. It resets when the app restarts, so export it.
     * **Not fitted to data:** The model constants (score SD, correlation, rest and injury values) are reasonable starting points and are not tuned on NBA results. Treat the first few weeks as testing.
     """
@@ -2370,8 +2377,11 @@ def render_nba(banner_ph):
                 f"League-average total on today's slate: {avg_total:.1f}; pace difference for this matchup: {pace_d:+.2f} possessions",
                 f"{fmt(away_t)} injuries: {ai_inj_summary(a_plist)}",
                 f"{fmt(home_t)} injuries: {ai_inj_summary(h_plist)}",
+                f"{fmt(away_t)} ESPN injury notes: {ai_inj_notes(inj_data.get(_a_full, [])) or 'none'}",
+                f"{fmt(home_t)} ESPN injury notes: {ai_inj_notes(inj_data.get(_h_full, [])) or 'none'}",
                 f"Rest note: {rest_rec_why}",
             ]
+            ai_news = [(fmt(away_t), (g_info or {}).get("away_id")), (fmt(home_t), (g_info or {}).get("home_id"))]
 
             if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True, key="nba_run"):
                 ctx = {"ctx_wind": rest_sel, "ctx_script": script_sel, "ctx_a_inj": a_inj, "ctx_h_inj": h_inj}
@@ -2400,7 +2410,7 @@ def render_nba(banner_ph):
                     unsafe_allow_html=True
                 )
                 st.progress(min(1.0, max(0.0, r["bp"] / 100.0)))
-                render_ai_review("NBA", "nba", r, ai_facts, ai_cards, fmt)
+                render_ai_review("NBA", "nba", r, ai_facts, ai_cards, fmt, ai_news)
                 with st.expander("📋 Copy X / Twitter Post"):
                     _post = build_tweet(r, "", "🏀", "NBA")
                     st.code(_post, language="text")
@@ -2445,9 +2455,13 @@ def _gemini_pick_model(key):
         raise ValueError("no Flash model is available to this key")
     return sorted(pool)[-1]
 
-def _gemini_generate(prompt, key, model):
-    body = {"contents": [{"parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
-            "generationConfig": {"temperature": 0.2}}
+def _search_on():
+    return str(_secret("GEMINI_SEARCH", "off")).strip().lower() in ("on", "true", "1", "yes")
+
+def _gemini_generate(prompt, key, model, search=False):
+    body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.2}}
+    if search:
+        body["tools"] = [{"google_search": {}}]
     headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
     resp = None
     for attempt in (0, 1):
@@ -2462,7 +2476,11 @@ def _gemini_generate(prompt, key, model):
         except Exception:
             msg = ""
         if resp.status_code == 429:
-            msg = "free-tier limit reached; wait a minute and try again. " + msg
+            if search:
+                msg = ("Google Search isn't included in the free tier for newer Gemini models. Set GEMINI_SEARCH = \"off\" in Secrets, "
+                       "or enable billing on the key's Google project. ") + msg[:60]
+            else:
+                msg = "free-tier limit reached for this model. Wait a minute, or set GEMINI_MODEL in Secrets to another free model. " + msg[:80]
         raise RuntimeError(f"Gemini HTTP {resp.status_code}: {msg}".strip().replace(key, "***"))
     cands = (resp.json().get("candidates") or [])
     if not cands:
@@ -2481,11 +2499,44 @@ def _gemini_generate(prompt, key, model):
     return {"text": text, "sources": sources[:5], "model": model}
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def _gemini_call(prompt, model):
+def _gemini_call(prompt, model, search=False):
     key = _secret("GEMINI_API_KEY")
     if not key:
         raise RuntimeError("GEMINI_API_KEY not found in Secrets")
-    return _gemini_generate(prompt, str(key).strip(), model)
+    return _gemini_generate(prompt, str(key).strip(), model, search)
+
+@st.cache_data(ttl=1200, show_spinner=False)
+def _fetch_team_news(sport, team_id):
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{LEAGUE_PATH[sport]}/news"
+    resp = requests.get(url, params={"team": team_id, "limit": 6}, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+    resp.raise_for_status()
+    out = []
+    for a in (resp.json().get("articles") or [])[:6]:
+        if isinstance(a, dict) and a.get("headline"):
+            out.append({"headline": str(a["headline"])[:140], "date": str(a.get("published", ""))[:10]})
+    return out
+
+def ai_news_facts(sport, items):
+    """Recent ESPN headlines per team (free). Fail-soft: missing news just means fewer facts."""
+    out = []
+    for label, tid in items:
+        if not tid:
+            continue
+        try:
+            arts = _fetch_team_news(sport, str(tid))
+        except Exception:
+            arts = []
+        if arts:
+            out.append(f"{label} recent ESPN headlines: " + " | ".join(f"{x['headline']} ({x['date']})" for x in arts[:5]))
+    return out
+
+def ai_inj_notes(raw_list):
+    """ESPN's own injury comments with their dates, for Out/Doubtful players."""
+    out = []
+    for p in (raw_list or []):
+        if p.get("status") in ("Out", "Doubtful", "out", "doubtful") and p.get("note"):
+            out.append(f"{p.get('name')}: {p['note']} (updated {str(p.get('date', ''))[:10]})")
+    return "; ".join(out[:6])
 
 def _extract_json(text):
     t = re.sub(r"^```(?:json)?|```$", "", str(text).strip(), flags=re.M).strip()
@@ -2519,14 +2570,17 @@ def ai_pick_options(r, disp=None):
     d = disp or (lambda x: x)
     return [f"{d(r['at'])} {r['as']:+.1f}", f"{d(r['ht'])} {r['hs']:+.1f}", f"Over {r['ou']}", f"Under {r['ou']}", "PASS"]
 
-def _ai_prompt(sport, r, facts, cards, picks):
+def _ai_prompt(sport, r, facts, cards, picks, search=False):
     today = datetime.now(PT_ZONE).strftime("%A %B %d, %Y")
+    news_rule = ("- Use Google Search to look for news from the last 48 hours on these teams and players (injury status, lineups, rest, weather). Do not rely on memory for current-season facts."
+                 if search else
+                 "- You do NOT have web search. Use ONLY the facts, injury notes and headlines provided below, and do not rely on memory for current-season facts. If they don't show when news broke, answer 'unsure'.")
     L = [
         f"You are a skeptical sports-betting analyst giving a SECOND OPINION on a Monte Carlo simulator's recommendation cards. Today is {today} (US Pacific).",
         f"Game: {r['at']} @ {r['ht']} ({sport}). Vegas: home spread {r['hs']:+.1f}, total {r['ou']}.",
         "",
         "RULES:",
-        "- Use Google Search to look for news from the last 48 hours on these teams and players (injury status, lineups, rest, weather). Do not rely on memory for current-season facts.",
+        news_rule,
         "- The Vegas line already contains most public information. Adjusting a card is justified only for news that is very recent AND probably not yet in the line. News older than about a day, or widely reported, should be treated as priced in (choose the neutral or 'Priced In' option).",
         "- For each card you may ONLY choose a preset from that card's allowed list, copied exactly. Otherwise leave the preset empty.",
         "- If you cannot find evidence, answer 'unsure'. Never invent players, injuries, quotes, dates or numbers.",
@@ -2592,20 +2646,23 @@ def ai_verdict_text(prefix, r, cards):
     dis = [cid for cid, v in ai["res"]["cards"].items() if v["verdict"] == "disagree"]
     return s_ + (f" | disagrees: {','.join(dis)}" if dis else "")
 
-def render_ai_review(sport, prefix, r, facts, cards, disp=None):
+def render_ai_review(sport, prefix, r, facts, cards, disp=None, news=None):
     st.markdown("#### 🤖 AI Review")
+    search = _search_on()
+    st.caption("Mode: Gemini + Google Search" if search else "Mode: free Gemini + ESPN injury notes and team headlines (no web search)")
     key = _secret("GEMINI_API_KEY")
     if not key:
         st.info("To turn on AI Review, add GEMINI_API_KEY to your app's Secrets (Settings → Secrets).")
         return
     picks = ai_pick_options(r, disp)
     sig = _ai_sig(r, cards)
-    if st.button("🤖 AI Review All Cards (Gemini + Google Search)", use_container_width=True, key=f"{prefix}_ai_btn"):
+    if st.button("🤖 AI Review All Cards", use_container_width=True, key=f"{prefix}_ai_btn"):
         st.session_state.pop(f"{prefix}_ai_err", None)
         try:
-            with st.spinner("Asking Gemini and searching for recent news..."):
+            with st.spinner("Asking Gemini..."):
                 model = str(_secret("GEMINI_MODEL", GEMINI_DEFAULT_MODEL))
-                raw = _gemini_call(_ai_prompt(sport, r, facts, cards, picks), model)
+                all_facts = list(facts) + ai_news_facts(sport.lower(), news or [])
+                raw = _gemini_call(_ai_prompt(sport, r, all_facts, cards, picks, search), model, search)
                 res = _ai_validate(_extract_json(raw["text"]), cards, picks)
             st.session_state[f"{prefix}_ai"] = {"sig": sig, "res": res, "sources": raw["sources"], "model": raw["model"]}
         except Exception as ex:
@@ -2633,7 +2690,8 @@ def render_ai_review(sport, prefix, r, facts, cards, disp=None):
         st.markdown("**Recent news it found:**\n" + "\n".join(f"- {n}" for n in res["news"]))
     if ai["sources"]:
         st.markdown("**Sources:** " + " · ".join(f"[{t}]({u})" for t, u in ai["sources"]))
-    st.caption(f"Second opinion from {ai['model']} with Google Search. It can be wrong, can't see line movement, and never changes your settings by itself.")
+    st.caption(f"Second opinion from {ai['model']}" + (" with Google Search" if search else " using ESPN notes and headlines") +
+               ". It can be wrong, can't see line movement, and never changes your settings by itself.")
 
 if "gamelog" not in st.session_state or list(st.session_state.gamelog.columns) != LOG_COLS:
     st.session_state.gamelog = pd.DataFrame(columns=LOG_COLS)
@@ -2872,7 +2930,11 @@ with tab_sim:
             f"Pace difference vs league average: {pace_d:+.2f} seconds per play (positive = slower)",
             f"{away_t} injuries: {ai_inj_summary(a_plist)}",
             f"{home_t} injuries: {ai_inj_summary(h_plist)}",
+            f"{away_t} ESPN injury notes: {ai_inj_notes(inj_data.get(a_full, [])) or 'none'}",
+            f"{home_t} ESPN injury notes: {ai_inj_notes(inj_data.get(h_full, [])) or 'none'}",
         ]
+        _sg = st.session_state["_slate_games"].get(f"{away_t}@{home_t}") or {}
+        ai_news = [(away_t, _sg.get("away_id")), (home_t, _sg.get("home_id"))]
 
         if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True):
             rng = np.random.default_rng()
@@ -2975,7 +3037,7 @@ with tab_sim:
                 unsafe_allow_html=True
             )
             st.progress(min(1.0, max(0.0, r['bp'] / 100.0)))
-            render_ai_review("NFL", "nfl", r, ai_facts, ai_cards)
+            render_ai_review("NFL", "nfl", r, ai_facts, ai_cards, news=ai_news)
 
             with st.expander("📋 Copy X / Twitter Post"):
                 _post = build_tweet(r, r.get("week", ""))
@@ -3125,6 +3187,6 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v50. After a run, tap **🤖 AI Review All Cards** for a Gemini + Google Search second opinion (needs `GEMINI_API_KEY` in Secrets). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v51. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
