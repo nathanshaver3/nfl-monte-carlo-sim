@@ -1,4 +1,5 @@
-# Degen Sim Lab — app v56
+# Degen Sim Lab — app v57
+# v57: POWER-BLEND GUARD (NFL + NBA): the 15% season-ratings blend is scaled down by how much a team has lost to injuries (NBA: out minutes; NFL: QB / starters), using the lower weight of the two teams, so stale ratings can't create a fake Tier 1. Also: edge breakdown (power vs rest/injury) + Tier 1 warning, time-to-tip warning, Power Wt / closing-line / CLV columns in the GameLog, calibration view, GameLog auto-save to the server temp folder, injury first-seen times kept across sessions, BREAKING hidden on depth players, AI deduction guard for every injury preset with a point value (NFL too), AI told about the power weight.
 # v56: NBA rotation players who are out now get a proper suggestion (small -0.5 only if the report is under 3 hours old, otherwise neutral) instead of being called "low-minute depth"; standard back-to-backs are suggested as Neutral (the -1.5 is suggested only when it is also a 3rd game in 4 nights; manual matchups never suggest a rest deduction); a re-listed injury keeps its ORIGINAL report time so it is not re-tagged BREAKING; AI Review gets a back-to-back rule and the deduction guard now covers 'Rotation Player Out'; ESPN 404 on a player with no stats is treated as 0 games instead of an error.
 # v55: NBA injury cards use report AGE (late-scratch presets only for reports under 3 hours old; a fresh report is never auto-labeled long-term); AI judges the CURRENT setting and follows the priced-in rule; line-move tracker with a "Use current ESPN line" button.
 # v54: "📋 Copy full report" box (one tap copies the whole page as plain text) for NFL and NBA. Nothing else changed.
@@ -28,6 +29,8 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 import time as _time
 import streamlit.components.v1 as components
+import os
+import tempfile
 
 st.set_page_config(page_title="Degen Sim Lab", page_icon="🏈", layout="centered")
 
@@ -1201,13 +1204,193 @@ LOG_COLS = [
     "Spread Side", "Spread Pick", "Spread Pick %", "Spread Tier",
     "Total Side", "Total Pick", "Total Pick %", "Total Tier",
     "Best Play", "Best Tier",
-    "Wind Setting", "Script Setting", "Away Injury", "Home Injury", "AI Verdict",
+    "Wind Setting", "Script Setting", "Away Injury", "Home Injury", "AI Verdict", "Pwr Wt %",
     "Final Away", "Final Home", "ML Result", "Spread Result", "Total Result",
+    "Closing Spread", "Closing Total", "Spread CLV", "Total CLV",
     "Status", "Logged At"
 ]
 
 def _tier_of(p):
     return 1 if p >= 56.0 else (2 if p >= 53.5 else 3)
+
+# ===================== v57: POWER-BLEND GUARD + GAMELOG TOOLS =====================
+POWER_BASE_W = 0.15     # normal weight of the TeamRankings power blend (the market gets the other 85%)
+
+def _nba_lost_impact(plist):
+    """0..1. Out/Doubtful players who are NOT long-term (their absence is not already in the season stats) and play real minutes.
+    Minutes lost / 240, divided by 0.20 (20% of the team's minutes = full impact)."""
+    mins = 0.0
+    for p in plist or []:
+        if p.get("status") in ("Out", "Doubtful") and p.get("avail") != "long" and p.get("role") in ("star", "starter", "rotation"):
+            try:
+                mins += float(p.get("mpg") or 0.0)
+            except (TypeError, ValueError):
+                pass
+    return float(min(1.0, mins / 240.0 / 0.20))
+
+def _nfl_lost_impact(plist):
+    """0..1. QB1 out = 1.0; skill / OL starter 0.25 (rotation 0.08); defensive starter 0.15 (rotation 0.05). Long-term absences are skipped.
+    These values are hand-set guesses, like the injury presets."""
+    tot = 0.0
+    for p in plist or []:
+        if str(p.get("status", "")).lower() not in ("out", "doubtful"):
+            continue
+        if p.get("avail") == "long":
+            continue
+        pos, role = p.get("pos"), p.get("role")
+        if pos == "QB":
+            if role in ("starter", "rotation") or p.get("share") is None:
+                tot += 1.0
+            continue
+        if role not in ("starter", "rotation"):
+            continue
+        if pos in OL_POS or pos in SKILL_POS:
+            tot += 0.25 if role == "starter" else 0.08
+        elif pos in DEF_POS:
+            tot += 0.15 if role == "starter" else 0.05
+    return float(min(1.0, tot))
+
+def _power_weight(*lost):
+    """One weight per game: the lower of the teams' weights, because a team's expected score uses its own offense AND the opponent's defense."""
+    worst = max([float(x) for x in lost] + [0.0])
+    return round(max(0.0, POWER_BASE_W * (1.0 - min(1.0, worst))), 4)
+
+def _power_note(pw, items):
+    if pw >= POWER_BASE_W - 0.0005:
+        return ""
+    det = ", ".join(f"{n} {l * 100:.0f}%" for n, l in items if l > 0)
+    return (f"Power blend reduced to {pw * 100:.0f}% (normal {POWER_BASE_W * 100:.0f}%) because of lost impact from injuries ({det}). "
+            f"Season ratings likely overstate the injured team, so the sim leans more on the market.")
+
+def _tip_warn(dt_utc):
+    """Warn when the game is about to start (or already has): the line and injuries may have moved."""
+    try:
+        mins = (dt_utc - datetime.now(ZoneInfo("UTC"))).total_seconds() / 60.0
+    except Exception:
+        return
+    if mins < 0:
+        st.error("⏱️ This game has already tipped off / kicked off — lines and injury news are live, so don't rely on these inputs.")
+    elif mins <= 15:
+        st.warning(f"⏱️ Starts in about {max(0, round(mins))} min — re-check the live line and injury news before betting.")
+
+def _render_gap_info(r, disp=None):
+    """Shows where the model-vs-Vegas gap comes from and warns when a Tier 1 play rests mostly on the power blend."""
+    d = disp or (lambda x: x)
+    p, a = r.get("pwr_shift_h"), r.get("adj_shift_h")
+    if p is None or a is None:
+        return
+    pw = float(r.get("pwr_w", POWER_BASE_W))
+    st.caption(f"🔎 Where the gap vs Vegas comes from (home-margin points; + favors {d(r['ht'])}, − favors {d(r['at'])}): "
+               f"power blend {p:+.1f} (weight {pw * 100:.0f}%), rest / injury / other cards {a:+.1f}.")
+    tot = abs(p) + abs(a)
+    if r.get("tier_num") == 1 and abs(p) >= 0.8 and tot > 0 and abs(p) / tot >= 0.6:
+        st.warning("⚠️ This Tier 1 play comes mostly from the power blend (season-long ratings). Check both teams' injuries and recent lineups "
+                   "before relying on it — the ratings may not describe tonight's roster.")
+
+# ----- GameLog auto-save (server temp folder: survives a browser refresh, not a redeploy) -----
+_GL_FILES = {"gamelog": "nfl", "nba_gamelog": "nba"}
+_GL_TEXT_COLS = ["ML Result", "Spread Result", "Total Result", "Week", "Wind Setting", "Script Setting", "Away Injury", "Home Injury", "AI Verdict"]
+
+def _gl_path(k):
+    return os.path.join(tempfile.gettempdir(), f"degen_sim_lab_{_GL_FILES[k]}_gamelog.csv")
+
+def _gl_norm(df):
+    df = df.copy()
+    for c in LOG_COLS:
+        if c not in df.columns:
+            df[c] = None
+    df = df[LOG_COLS]
+    return df.fillna({c: "" for c in _GL_TEXT_COLS})
+
+def _gl_boot():
+    """Once per session: if a log is empty and a saved copy exists, load it."""
+    if st.session_state.get("_gl_booted"):
+        return
+    st.session_state["_gl_booted"] = True
+    for k in _GL_FILES:
+        cur = st.session_state.get(k)
+        if cur is not None and len(cur):
+            continue
+        try:
+            p = _gl_path(k)
+            if os.path.exists(p) and os.path.getsize(p) > 0:
+                df = pd.read_csv(p)
+                if len(df):
+                    st.session_state[k] = _gl_norm(df)
+        except Exception:
+            pass
+
+def _gl_save():
+    if not st.session_state.get("_gl_booted"):
+        return
+    for k in _GL_FILES:
+        df = st.session_state.get(k)
+        if df is None or list(df.columns) != LOG_COLS:
+            continue
+        try:
+            df.to_csv(_gl_path(k), index=False)
+        except Exception:
+            pass
+
+def _log_persist_note():
+    st.caption("💾 The log auto-saves on the server, so a browser refresh won't lose it — but an app restart or redeploy can. Export the CSV regularly.")
+
+def render_clv_box(LK, kp):
+    """Enter the closing spread / total for a logged game; stores closing-line value (positive = you beat the close)."""
+    df = st.session_state.get(LK)
+    if df is None or len(df) == 0:
+        return
+    with st.expander("📉 Closing line & CLV (optional)"):
+        st.caption("Enter the closing home spread and total after the game starts. CLV > 0 means the number you logged beat the close.")
+        ids = list(df["ID"])
+        lbl = {rw["ID"]: f"{rw['Game Date']} · {rw['Matchup']}" for _, rw in df.iterrows()}
+        sel = select_only(st, "Game", ids, format_func=lambda x: lbl[x], key=f"{kp}_clv_sel")
+        row = df[df["ID"] == sel].iloc[0]
+        c1, c2 = st.columns(2)
+        cs = c1.number_input("Closing home spread", step=0.5, format="%.1f", value=float(row["Home Spread"]), key=f"{kp}_clv_s_{sel}")
+        ct = c2.number_input("Closing total", step=0.5, format="%.1f", value=float(row["Vegas Total"]), key=f"{kp}_clv_t_{sel}")
+        if st.button("💾 Save closing line", use_container_width=True, key=f"{kp}_clv_btn"):
+            hs, tot = float(row["Home Spread"]), float(row["Vegas Total"])
+            sp_clv = (hs - cs) if row["Spread Side"] == "Home" else (cs - hs)
+            tt_clv = (ct - tot) if row["Total Side"] == "Over" else (tot - ct)
+            ix = st.session_state[LK].index[st.session_state[LK]["ID"] == sel][0]
+            st.session_state[LK].loc[ix, ["Closing Spread", "Closing Total", "Spread CLV", "Total CLV"]] = [
+                float(cs), float(ct), round(sp_clv, 1), round(tt_clv, 1)
+            ]
+            st.rerun()
+
+def render_calibration_box(LK):
+    """Predicted vs actual hit rate by tier, a Brier score and average CLV, from graded picks."""
+    df = st.session_state.get(LK)
+    if df is None or len(df) == 0:
+        return
+    recs = []
+    for _, rw in df[df["Status"] == "Graded"].iterrows():
+        for tc, pc, rc in (("Spread Tier", "Spread Pick %", "Spread Result"), ("Total Tier", "Total Pick %", "Total Result")):
+            if rw[rc] in ("HIT", "MISS"):
+                try:
+                    recs.append((int(rw[tc]), float(rw[pc]), 1.0 if rw[rc] == "HIT" else 0.0))
+                except (TypeError, ValueError):
+                    pass
+    with st.expander("📊 Calibration & CLV summary (graded picks)"):
+        if not recs:
+            st.caption("Grade a few games and this fills in: predicted vs actual hit rate by tier, plus a Brier score.")
+        else:
+            d = pd.DataFrame(recs, columns=["Tier", "P", "Hit"])
+            rows = [{"Tier": f"Tier {int(tr)}", "Picks": len(g), "Predicted %": round(g["P"].mean(), 1), "Actual %": round(g["Hit"].mean() * 100.0, 1)}
+                    for tr, g in d.groupby("Tier")]
+            rows.append({"Tier": "All", "Picks": len(d), "Predicted %": round(d["P"].mean(), 1), "Actual %": round(d["Hit"].mean() * 100.0, 1)})
+            st.dataframe(pd.DataFrame(rows).set_index("Tier"), use_container_width=True)
+            brier = float(((d["P"] / 100.0 - d["Hit"]) ** 2).mean())
+            st.caption(f"Brier score {brier:.3f} (0.250 = a coin flip; lower is better). Under about 100 picks these rates are noisy.")
+        sc = pd.to_numeric(df["Spread CLV"], errors="coerce").dropna()
+        tc_ = pd.to_numeric(df["Total CLV"], errors="coerce").dropna()
+        if len(sc) or len(tc_):
+            st.caption(f"Average closing-line value: spread {sc.mean() if len(sc) else 0.0:+.2f} pts over {len(sc)} games · "
+                       f"total {tc_.mean() if len(tc_) else 0.0:+.2f} pts over {len(tc_)} games.")
+        else:
+            st.caption("No closing lines saved yet — use 📉 Closing line & CLV above.")
+
 
 def build_log_row(r, game_date):
     hs, a_s = r["hs"], r["as"]
@@ -1244,8 +1427,10 @@ def build_log_row(r, game_date):
         "Wind Setting": r.get("ctx_wind", ""), "Script Setting": r.get("ctx_script", ""),
         "Away Injury": r.get("ctx_a_inj", ""), "Home Injury": r.get("ctx_h_inj", ""),
         "AI Verdict": r.get("ai_verdict", ""),
+        "Pwr Wt %": (round(float(r["pwr_w"]) * 100.0, 1) if r.get("pwr_w") is not None else None),
         "Final Away": None, "Final Home": None,
         "ML Result": "", "Spread Result": "", "Total Result": "",
+        "Closing Spread": None, "Closing Total": None, "Spread CLV": None, "Total CLV": None,
         "Status": "Pending", "Logged At": datetime.now().strftime("%Y-%m-%d %H:%M")
     }
 
@@ -1306,6 +1491,18 @@ def render_log_card(rw, wx_label="wind"):
                        f"{rw['Away']} {ctx_bits[2] or '—'} · {rw['Home']} {ctx_bits[3] or '—'}</div>")
     _ai = _txt(rw.get("AI Verdict"))
     inputs_line += f"<div class='lg-sub'>🤖 AI: {_ai}</div>" if _ai else ""
+    _pw = pd.to_numeric(rw.get("Pwr Wt %"), errors="coerce")
+    _sc = pd.to_numeric(rw.get("Spread CLV"), errors="coerce")
+    _tc = pd.to_numeric(rw.get("Total CLV"), errors="coerce")
+    _bits = []
+    if pd.notna(_pw):
+        _bits.append(f"⚖️ power weight {float(_pw):.0f}%")
+    if pd.notna(_sc):
+        _bits.append(f"📉 spread CLV {float(_sc):+.1f}")
+    if pd.notna(_tc):
+        _bits.append(f"total CLV {float(_tc):+.1f}")
+    if _bits:
+        inputs_line += f"<div class='lg-sub'>{' · '.join(_bits)}</div>"
     html = (
         f"<div class='lg-card'>"
         f"<div class='lg-top'><div><div class='lg-date'>📅 {rw['Game Date']}{(' · ' + _txt(rw.get('Week'))) if _txt(rw.get('Week')) else ''}</div>"
@@ -1862,10 +2059,15 @@ def _age_txt(age):
 _LONG_NOTE = re.compile(r"season|indefinite|surgery|weeks|months|extended|rehab|recover|torn|rupture|fractur|expected to miss|return", re.I)
 NBA_BREAKING_HOURS = 3.0
 
+@st.cache_resource
+def _nba_first_seen_store():
+    """v57: lives in the server process, so first-seen injury times survive browser refreshes (not an app restart)."""
+    return {}
+
 def _nba_effective_date(team_short, q):
     """v56: ESPN resets an injury's date when a player is re-listed with the same status and note. Remember the FIRST date seen this session
     for that (team, player, status, note) and keep using it, so an afternoon re-listing is not re-tagged BREAKING."""
-    seen = st.session_state.setdefault("_nba_first_seen", {})
+    seen = _nba_first_seen_store()
     key = (str(team_short), str(q.get("name")), str(q.get("status")), re.sub(r"\W+", " ", str(q.get("note", ""))).strip().lower()[:80])
     cur, prev = q.get("date"), seen.get(key)
     a_cur = _age_hours(cur)
@@ -1898,6 +2100,8 @@ def nba_annotate(plist, team_gp=None, team_short=None):
             else:
                 q.update({"gp": prof["gp"], "mpg": prof["mpg"], "ppg": prof["ppg"]})
                 q["role"] = nba_role(prof["mpg"], prof["ppg"])
+                if q["role"] == "depth":
+                    q["breaking"] = False        # v57: depth players can't change any preset, so no BREAKING tag
                 if prof["gp"] == 0:
                     q["avail"] = "long"
                 elif team_gp:
@@ -2092,7 +2296,7 @@ def run_nba_sim(am, hm, a_sd, h_sd, corr, z1, z2, rng, n_sims):
         sa[ties] += np.where(sh[ties] == sa[ties], 1.0, 0.0)
     return sa, sh
 
-def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, script_lbl, rest_lbl, a_inj, h_inj, rng=None, n_sims=10000, ctx=None):
+def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, script_lbl, rest_lbl, a_inj, h_inj, rng=None, n_sims=10000, ctx=None, pwr_w=POWER_BASE_W):
     """Full NBA run: model + market-only baseline on the same draws; returns the result dict the cards and GameLog use."""
     rng = rng if rng is not None else np.random.default_rng()
     a_sprd = 0.0 - h_sprd
@@ -2106,7 +2310,7 @@ def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, scrip
     corr, sdm = NBA_SCRIPT_CORR[script_lbl], NBA_SCRIPT_SDM[script_lbl]
     a_sd_b, h_sd_b = a_sd * sdm, h_sd * sdm            # script is a shape choice, so the market-only baseline uses it too
     a_sd_eff, h_sd_eff = a_sd_b * NBA_INJ_SDM[a_inj], h_sd_b * NBA_INJ_SDM[h_inj]
-    vw = 0.85
+    vw = 1.0 - float(pwr_w)                            # v57: market weight; the power weight is reduced when key players are out
     am = max(80.0, vw * a_veg + (1 - vw) * a_pwr + rest_a + a_net)
     hm = max(80.0, vw * h_veg + (1 - vw) * h_pwr + rest_h + h_net)
     z1, z2 = rng.standard_normal(n_sims), rng.standard_normal(n_sims)
@@ -2141,7 +2345,10 @@ def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, scrip
          "aw": away_win, "hw": home_win, "aml": prob_to_american(away_win), "hml": prob_to_american(home_win),
          "ac": a_cov, "hc": h_cov, "ov": ov_p, "un": un_p,
          "bb": bb, "bp": bp, "edge": edge, "tier_num": tier, "tr": tr_lbl, "why": why,
-         "shift_tot": shift_tot, "shift_ats": shift_ats, "week": ""}
+         "shift_tot": shift_tot, "shift_ats": shift_ats, "week": "",
+         "pwr_w": float(pwr_w),
+         "pwr_shift_h": float(pwr_w) * ((h_pwr - h_veg) - (a_pwr - a_veg)),
+         "adj_shift_h": float((rest_h + h_net) - (rest_a + a_net))}
     r.update(ctx or {})
     return r
 
@@ -2270,6 +2477,9 @@ def render_nba_log_tab():
             if gb2.button("🗑️ Remove Game", use_container_width=True, key="nba_remove_btn"):
                 st.session_state[LK] = st.session_state[LK][st.session_state[LK]["ID"] != sel].reset_index(drop=True)
                 st.rerun()
+        _log_persist_note()
+        render_clv_box(LK, "nba")
+        render_calibration_box(LK)
         view = st.radio("Show", ["All", "Pending", "Graded"], horizontal=True, label_visibility="collapsed", key="nba_log_view")
         show = log_df.copy()
         if view != "All":
@@ -2305,6 +2515,7 @@ NBA_HOW_TEXT = """
     * **Rest instead of Weather:** The dropdown replaces weather. The app checks yesterday's ESPN scoreboard for back-to-backs. Standard back-to-backs are suggested as Neutral because markets already price them. The `-1.5` value (a hand-set guess) is suggested only when the back-to-back is also a 3rd game in 4 nights, and is otherwise a manual override.
     * **Game Script:** Normal, Shootout, Grind or Blowout sets how strongly the two teams' scores move together and nudges how wide the scoring swings are (Grind a little tighter, Shootout a little wider, Blowout lowers the correlation). It changes the spread of outcomes, not the average. These values are hand-set, not fitted.
     * **Injuries:** ESPN's injury report plus each player's minutes and points per game (from ESPN's season leaderboard, matched by name and team) classify players as star, starter, rotation or depth. NBA injury news reaches the line fast, so the suggestion only offers a score deduction when ESPN's report is under 3 hours old and isn't a long-term note. Older reports get a variance-only option. A rotation player who is out (about 14-25 mpg) gets the small Rotation Player Out (-0.5) option only when the report is under 3 hours old; otherwise it stays neutral. A re-listed injury keeps its original report time. Otherwise it suggests a variance-only option. All presets are hand-set guesses, not fitted to data. If minutes data can't be matched, the card says so.
+    * **Power-blend guard (v57):** The 15% power blend uses season-long ratings that still include players who are now out. Each team gets a lost-impact score from its out players (NBA: minutes lost / 48; NFL: QB1 = 1.0, starters 0.25 / 0.15). The power weight becomes `15% x (1 - lost impact)` using the worse team, so a depleted team can't create a fake edge. The result shows where the gap vs Vegas comes from, and the GameLog records the weight used, closing lines and CLV.
     * **Bias Correction:** Every run also simulates a market-only game on the same random draws and subtracts that baseline's lean from Cover %, Over % and Under %. Moneyline % and projected scores are not corrected.
     * **AI Review:** After a run, one tap sends the cards, result, ESPN injury notes and recent team headlines to Gemini for a second opinion (agree / disagree / unsure per card, plus an overall confirm / downgrade / pass). It can only pick presets that already exist, never changes your settings on its own, can't see line movement, and can be wrong. The verdict is saved in the GameLog so you can check later whether it helped.
     * **GameLog:** Separate from the NFL log. Logs the rest, script and injury settings, supports ESPN auto-grade, and has the iPhone-safe CSV box. It resets when the app restarts, so export it.
@@ -2452,8 +2663,12 @@ def render_nba(banner_ph):
                 {"id": "home_injury", "title": f"{fmt(home_t)} Injury", "sel_key": "nba_h_inj_sel", "current": h_inj,
                  "suggested": nba_suggest_preset(h_plist)[0], "why": nba_suggest_preset(h_plist)[1], "opts": {x: x for x in NBA_INJ_LABELS}},
             ]
+            _lost_a, _lost_h = _nba_lost_impact(a_plist), _nba_lost_impact(h_plist)
+            pwr_w = _power_weight(_lost_a, _lost_h)
+            _pnote = _power_note(pwr_w, [(fmt(away_t), _lost_a), (fmt(home_t), _lost_h)])
             ai_facts = [
                 f"League: NBA ({slate['label']})",
+                f"Power-blend weight used: {pwr_w * 100:.0f}% (normal {POWER_BASE_W * 100:.0f}%)" + (f" — {_pnote}" if _pnote else ""),
                 f"Tip-off: {tip}",
                 f"League-average total on today's slate: {avg_total:.1f}; pace difference for this matchup: {pace_d:+.2f} possessions",
                 f"{fmt(away_t)} injuries: {ai_inj_summary(a_plist)}",
@@ -2462,12 +2677,15 @@ def render_nba(banner_ph):
                 f"{fmt(home_t)} ESPN injury notes: {ai_inj_notes(inj_data.get(_h_full, [])) or 'none'}",
                 f"Rest note: {rest_rec_why}",
             ]
+            if _pnote:
+                st.caption("⚖️ " + _pnote)
+            _tip_warn((g_info or {}).get("dt"))
             ai_news = [(fmt(away_t), (g_info or {}).get("away_id")), (fmt(home_t), (g_info or {}).get("home_id"))]
 
             if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True, key="nba_run"):
                 ctx = {"ctx_wind": rest_sel, "ctx_script": script_sel, "ctx_a_inj": a_inj, "ctx_h_inj": h_inj}
                 st.session_state["nba_res"] = nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd,
-                                                           script_sel, rest_sel, a_inj, h_inj, ctx=ctx)
+                                                           script_sel, rest_sel, a_inj, h_inj, ctx=ctx, pwr_w=pwr_w)
 
             if st.session_state.get("nba_res"):
                 r = st.session_state["nba_res"]
@@ -2491,6 +2709,7 @@ def render_nba(banner_ph):
                     unsafe_allow_html=True
                 )
                 st.progress(min(1.0, max(0.0, r["bp"] / 100.0)))
+                _render_gap_info(r, fmt)
                 render_ai_review("NBA", "nba", r, ai_facts, ai_cards, fmt, ai_news)
                 with st.expander("📋 Copy X / Twitter Post"):
                     _post = build_tweet(r, "", "🏀", "NBA")
@@ -2711,7 +2930,8 @@ def _ai_prompt(sport, r, facts, cards, picks, search=False):
         news_rule,
         "- The Vegas line already contains most public information. Absences reported more than about 3 hours ago, and all long-term injuries, are already in the line: the right setting for them is neutral / Healthy / a 'Priced In' option.",
         "- Back-to-back games are on the public NBA schedule and are already priced into opening lines: default to Neutral (0.0) on Rest / Schedule. Prefer a non-neutral rest preset only for specific unpriced travel / flight-delay news or a stacked schedule (3rd game in 4 nights) shown in the facts.",
-        "- A deduction preset (any preset containing 'Late', or 'Rotation Player Out') is allowed ONLY if a source or injury note dated within the last 3 hours shows a player was newly ruled out. Otherwise never choose one.",
+        "- A deduction preset (any injury preset with an 'Off' or 'Opp' point value, or containing 'Late') is allowed ONLY if a source or injury note dated within the last 3 hours shows a player was newly ruled out. Otherwise never choose one.",
+        "- The facts state the power-blend weight used. If it was reduced because of injuries, the simulator is already leaning on the market. If the simulator's edge still looks driven by season-long ratings while a team is missing several starters, answer 'downgrade' or 'pass'.",
         "- Each verdict is about the card's CURRENT setting: 'agree' if the current setting is reasonable, 'disagree' only if a different allowed preset is clearly better. The app's suggestion is only a reference; do not agree with it by default.",
         "- For each card you may ONLY choose a preset from that card's allowed list, copied exactly. Otherwise leave the preset empty.",
         "- Use confidence 'high' only if several independent facts agree. If the simulator's best play is below 53.5% (Tier 3), the overall action should be 'pass' unless the facts show the simulator is missing something important.",
@@ -2737,6 +2957,15 @@ def _ai_prompt(sport, r, facts, cards, picks, search=False):
           "'confirm' = the evidence supports the simulator's best play as shown; 'downgrade' = the play is weaker than shown; 'pass' = no bet."]
     return "\n".join(L)
 
+def _is_deduction_preset(preset):
+    """v57: any injury preset that changes a team's expected score (NFL or NBA), plus anything labeled Late."""
+    if "Late" in preset:
+        return True
+    for own, opp in ((INJ_OWN, INJ_OPP), (NBA_INJ_OWN, NBA_INJ_OPP)):
+        if own.get(preset, 0.0) != 0.0 or opp.get(preset, 0.0) != 0.0:
+            return True
+    return False
+
 def _ai_validate(obj, cards, picks):
     out = {"cards": {}, "news": [], "overall": {}}
     oc = obj.get("cards") if isinstance(obj.get("cards"), dict) else {}
@@ -2748,7 +2977,7 @@ def _ai_validate(obj, cards, picks):
         preset = str(x.get("preset", "")).strip()
         if verdict != "disagree" or preset not in c["opts"] or preset == c["current"]:
             preset = ""
-        if ("Late" in preset or "Rotation Player Out" in preset) and preset != str(c["suggested"]):
+        if _is_deduction_preset(preset) and preset != str(c["suggested"]):
             preset = ""          # a deduction preset is only allowed when it is the app's own brand-new-news suggestion
         out["cards"][c["id"]] = {"verdict": verdict, "preset": preset, "reason": _plain(x.get("reason", ""))[:240]}
     o = obj.get("overall") if isinstance(obj.get("overall"), dict) else {}
@@ -2888,9 +3117,11 @@ def line_move_note(prefix, gkey, g_info, away, home, h_sprd, ou_tot):
         st.button("🔄 Use current ESPN line (clears the last result)", key=f"{prefix}_use_cur_line", on_click=_use_current_line,
                   args=(prefix, away, home), use_container_width=True)
 
+_gl_boot()
 if "gamelog" not in st.session_state or list(st.session_state.gamelog.columns) != LOG_COLS:
     st.session_state.gamelog = pd.DataFrame(columns=LOG_COLS)
 st.session_state.setdefault("res", None)
+_gl_save()
 
 # Compact Mobile-Friendly Header Banner + Visible Sync & Reset Buttons
 banner_ph = st.empty()
@@ -2927,6 +3158,7 @@ if b_reset.button("🧹 Reset Simulator", use_container_width=True):
 
 if IS_NBA:
     render_nba(banner_ph)
+    _gl_save()
     st.stop()
 
 tab_sim, tab_log, tab_how = st.tabs(["🎯 Simulate", "📒 GameLog", "ℹ️ How It Works"])
@@ -3119,8 +3351,12 @@ with tab_sim:
             {"id": "home_injury", "title": f"{home_t} Injury", "sel_key": "h_inj_sel", "current": h_inj_lbl, "suggested": h_rec_preset,
              "why": _h_why, "opts": {x: x for x in INJ_LABELS}},
         ]
+        _lost_a, _lost_h = _nfl_lost_impact(a_plist), _nfl_lost_impact(h_plist)
+        pwr_w = _power_weight(_lost_a, _lost_h)
+        _pnote = _power_note(pwr_w, [(away_t, _lost_a), (home_t, _lost_h)])
         ai_facts = [
             f"League: NFL {week_for_game}".strip(),
+            f"Power-blend weight used: {pwr_w * 100:.0f}% (normal {POWER_BASE_W * 100:.0f}%)" + (f" — {_pnote}" if _pnote else ""),
             f"Kickoff: {wx_info['kickoff_display']} at {wx_info['venue']}",
             f"Forecast note: {wx_info['why']}",
             f"Pace difference vs league average: {pace_d:+.2f} seconds per play (positive = slower)",
@@ -3131,11 +3367,14 @@ with tab_sim:
         ]
         _sg = st.session_state["_slate_games"].get(f"{away_t}@{home_t}") or {}
         ai_news = [(away_t, _sg.get("away_id")), (home_t, _sg.get("home_id"))]
+        if _pnote:
+            st.caption("⚖️ " + _pnote)
+        _tip_warn(_sg.get("dt"))
 
         if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True):
             rng = np.random.default_rng()
             n_sims = 10000
-            vw = 0.85
+            vw = 1.0 - pwr_w                                  # v57: power weight is reduced when key players are out
             am = max(3.0, vw * a_veg + (1 - vw) * a_pwr - pace_d * 0.225 + wind / 2.0 + reg_a + a_net_inj)
             hm = max(3.0, vw * h_veg + (1 - vw) * h_pwr - pace_d * 0.225 + wind / 2.0 + reg_h + h_net_inj)
 
@@ -3199,7 +3438,10 @@ with tab_sim:
                 "bb": bb, "bp": bp, "edge": edge_vs_be, "tier_num": tier_num, "tr": tr_lbl, "why": why,
                 "raw_un": 100.0 - raw_ov, "shift_tot": shift_tot, "shift_ats": shift_ats,
                 "week": week_for_game, "ctx_wind": w_map[wind], "ctx_script": s_map[corr],
-                "ctx_a_inj": a_inj_lbl, "ctx_h_inj": h_inj_lbl
+                "ctx_a_inj": a_inj_lbl, "ctx_h_inj": h_inj_lbl,
+                "pwr_w": pwr_w,
+                "pwr_shift_h": pwr_w * ((h_pwr - h_veg) - (a_pwr - a_veg)),
+                "adj_shift_h": float((reg_h - reg_a) + (h_net_inj - a_net_inj))
             }
 
         if st.session_state.res:
@@ -3233,6 +3475,7 @@ with tab_sim:
                 unsafe_allow_html=True
             )
             st.progress(min(1.0, max(0.0, r['bp'] / 100.0)))
+            _render_gap_info(r)
             render_ai_review("NFL", "nfl", r, ai_facts, ai_cards, news=ai_news)
 
             with st.expander("📋 Copy X / Twitter Post"):
@@ -3318,6 +3561,9 @@ with tab_log:
                 st.session_state.gamelog = st.session_state.gamelog[st.session_state.gamelog["ID"] != sel].reset_index(drop=True)
                 st.rerun()
 
+        _log_persist_note()
+        render_clv_box("gamelog", "nfl")
+        render_calibration_box("gamelog")
         view = st.radio("Show", ["All", "Pending", "Graded"], horizontal=True, label_visibility="collapsed")
         show = log_df.copy()
         if view != "All":
@@ -3387,6 +3633,9 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v56. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v57. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Power-blend guard (v57):** The 15% power blend uses season-long ratings. Each team gets a lost-impact score from out players (QB1 = 1.0, skill / OL starters 0.25, defensive starters 0.15) and the power weight becomes `15% x (1 - lost impact)` using the worse team. A caption shows when it is reduced, and the result shows where the gap vs Vegas comes from.
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
+
+_gl_save()
