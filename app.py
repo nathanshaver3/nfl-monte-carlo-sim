@@ -1,4 +1,5 @@
-# Degen Sim Lab — app v60
+# Degen Sim Lab — app v61
+# v61: NFL fixes from the SF @ LAC run: (1) a backup / third-string QB who is out (no snap history) is no longer treated as QB1 Out, so the real injuries (starters out) get suggested again; (2) the Tier 3 downgrade text now names the adjustments that were actually halved; (3) the red-zone / turnover regression terms are halved and capped at +/-1.5 pts per team (NFL_REG_WEIGHT / NFL_REG_CAP) because they were creating most of the edge on their own.
 # v60: NBA injury presets get the same treatment as NFL (v59): the full effect on the point margin is kept, but only NBA_INJ_TOTAL_PASS (0.5) of the effect on the combined total, so a single preset can't create an Under / Over lean by itself.
 # v59: NFL injury presets no longer swing the TOTAL as hard as the margin. Each preset's effect on the combined score is scaled by NFL_INJ_TOTAL_PASS (0.5) while the margin effect is kept exactly, so a single -3.0 preset can't by itself create an Under lean. Change the constant to 1.0 for the old behavior or 0.0 for margin-only.
 # v58: TRUE TIERS. A Tier 1 / Tier 2 label now has to survive a stress test: the sim is re-run with the hand-set adjustments (rest, injury, weather/regression) cut in half, and the tier uses the LOWER of the two win probabilities. A game that has already started is never a play. The NBA rest card now shifts the MARGIN only (it no longer secretly pushes every back-to-back toward the Under). GameLog tiers follow the same rule.
@@ -1086,7 +1087,7 @@ def suggest_preset(inj_list):
         return _suggest_core(inj_list)
     is_out = lambda p: p["status"].lower() in ["out", "doubtful"]
     qb_out = [p for p in inj_list if is_out(p) and p.get("pos") == "QB"
-              and (p.get("role") in ("starter", "rotation") or p.get("share") is None)]
+              and (p.get("role") in ("starter", "rotation") or p.get("avail") == "unknown")]    # v61: no snap history (backup / QB3) is NOT QB1
     if qb_out:
         return ("QB1 Out — Priced In (0.0 | +15% SD)",
                 f"QB {qb_out[0]['name']} is out, so a backup QB starts. The line already reflects the downgrade — "
@@ -1160,6 +1161,9 @@ def render_team_injury_box(team_short, inj_data, sel_key=None, plist=None):
         _why = next((p.get("why_unknown") for p in plist if p.get("avail") == "unknown"), "")
         st.caption(f"Couldn't verify a player's snap history ({_why}) — if it's been weeks, leave Healthy (0.0) — it's likely already in the line.")
 
+NFL_REG_WEIGHT = 0.5    # v61: red-zone / turnover regression is noisy and was creating most of an edge on its own, so it is halved...
+NFL_REG_CAP = 1.5       # ...and capped at +/-1.5 points per team (both hand-set)
+
 def get_metrics(tr, away, home, ou_tot):
     ap, hp, pdlt, ra, rh, ok = 22.4, 22.4, 0.0, 0.0, 0.0, False
     total_factor = 0.08 * (ou_tot - 45.0)
@@ -1195,6 +1199,8 @@ def get_metrics(tr, away, home, ou_tot):
         if away in rz.index and home in rz.index and away in to.index and home in to.index:
             ra = ((0.565 - rz.loc[away, "S"] / 100.0) * 3.5) + (-to.loc[away, "S"] * 0.75)
             rh = ((0.565 - rz.loc[home, "S"] / 100.0) * 3.5) + (-to.loc[home, "S"] * 0.75)
+            ra = float(np.clip(ra * NFL_REG_WEIGHT, -NFL_REG_CAP, NFL_REG_CAP))
+            rh = float(np.clip(rh * NFL_REG_WEIGHT, -NFL_REG_CAP, NFL_REG_CAP))
 
     return ok, round(ap, 1), round(hp, 1), asd, hsd, pdlt, round(ra, 2), round(rh, 2)
 
@@ -1242,7 +1248,7 @@ def _nfl_lost_impact(plist):
             continue
         pos, role = p.get("pos"), p.get("role")
         if pos == "QB":
-            if role in ("starter", "rotation") or p.get("share") is None:
+            if role in ("starter", "rotation") or p.get("avail") == "unknown":
                 tot += 1.0
             continue
         if role not in ("starter", "rotation"):
@@ -1291,7 +1297,7 @@ def _game_started(dt_utc):
     except Exception:
         return False
 
-def _gate_tier(bp, bp_half, started=False):
+def _gate_tier(bp, bp_half, started=False, adj_names=None):
     """v58: (tier, label, why). The tier uses the LOWER of the full-model and the 'hand-set adjustments halved' win probability,
     so a play that exists only because of guessed rest / injury / weather numbers is not labeled Tier 1 or 2."""
     labels = {1: "Tier 1 · Strong Play (56%+)", 2: "Tier 2 · Playable Lean (53.5–55.9%)", 3: "Tier 3 · Pass (<53.5%)"}
@@ -1300,14 +1306,15 @@ def _gate_tier(bp, bp_half, started=False):
         return 3, labels[3], "Game already started — not a pre-game play."
     eff = bp if bp_half is None else min(bp, bp_half)
     raw_t, t = _tier_of(bp), _tier_of(eff)
-    half_txt = "" if bp_half is None else f" ({bp_half:.1f}% with the hand-set adjustments halved)"
+    adj = " and ".join(adj_names) if adj_names else "hand-set adjustments"
+    half_txt = "" if bp_half is None else f" ({bp_half:.1f}% with the {adj} halved)"
     if t == 1:
         why = f"Clears the 56.0% Tier 1 threshold and beats -110 break-even (52.4%) by +{edge:.1f}%{half_txt}."
     elif t == 2:
         why = f"Beats -110 break-even (52.4%) by +{edge:.1f}%, sitting in the playable Tier 2 range{half_txt}."
     elif raw_t < 3:
-        why = (f"Downgraded to Tier 3: {bp:.1f}% falls to {bp_half:.1f}% when the hand-set rest / injury / weather numbers are halved, "
-               f"so this edge depends on guesses, not data.")
+        why = (f"Downgraded to Tier 3: {bp:.1f}% falls to {bp_half:.1f}% after halving the {adj}, "
+               f"so this edge depends on hand-set numbers, not data.")
     else:
         why = f"Below the 53.5% playable threshold ({edge:+.1f}% vs break-even) — tight market line, recommend pass."
     if t < raw_t:
@@ -1324,7 +1331,8 @@ def _render_gap_info(r, disp=None):
         return
     pw = float(r.get("pwr_w", POWER_BASE_W))
     if r.get("bp_half") is not None:
-        st.caption(f"🧪 Stress test: {r['bb']} is {r['bp']:.1f}% in the full model and {r['bp_half']:.1f}% with the hand-set adjustments halved. "
+        _hn = " and ".join(r.get("half_names") or []) or "hand-set adjustments"
+        st.caption(f"🧪 Stress test: {r['bb']} is {r['bp']:.1f}% in the full model and {r['bp_half']:.1f}% with the {_hn} halved. "
                    f"Tiers use the lower number.")
     st.caption(f"🔎 Where the gap vs Vegas comes from (home-margin points; + favors {d(r['ht'])}, − favors {d(r['at'])}): "
                f"power blend {p:+.1f} (weight {pw * 100:.0f}%), rest / injury / other cards {a:+.1f}.")
@@ -2388,7 +2396,8 @@ def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, scrip
     bp = bets[bb]
     bp_half = bets_s[list(bets.keys()).index(bb)]
     edge = bp - 52.4
-    tier, tr_lbl, why = _gate_tier(bp, bp_half, started)
+    half_names = (["rest card"] if abs(rm_a) > 0 else []) + (["injury presets"] if (abs(a_net) + abs(h_net)) > 0 else [])
+    tier, tr_lbl, why = _gate_tier(bp, bp_half, started, half_names)
 
     r = {"at": away_t, "ht": home_t, "as": a_sprd, "hs": h_sprd, "ou": ou_tot,
          "pa": pa, "ph": ph, "ps": pa - ph, "pt": pa + ph,
@@ -2396,7 +2405,7 @@ def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, scrip
          "ac": a_cov, "hc": h_cov, "ov": ov_p, "un": un_p,
          "bb": bb, "bp": bp, "edge": edge, "tier_num": tier, "tr": tr_lbl, "why": why,
          "shift_tot": shift_tot, "shift_ats": shift_ats, "week": "",
-         "bp_half": bp_half, "started": bool(started), "tier_raw": _tier_of(bp),
+         "bp_half": bp_half, "started": bool(started), "tier_raw": _tier_of(bp), "half_names": half_names,
          "ac_h": ac_s, "hc_h": 100.0 - ac_s, "ov_h": ov_s, "un_h": 100.0 - ov_s,
          "pwr_w": float(pwr_w),
          "pwr_shift_h": float(pwr_w) * ((h_pwr - h_veg) - (a_pwr - a_veg)),
@@ -3481,7 +3490,9 @@ with tab_sim:
             bets_s = [ac_s, 100.0 - ac_s, ov_s, 100.0 - ov_s]
             bp_half = bets_s[list(bets.keys()).index(bb)]
             _started = _game_started(_sg.get("dt"))
-            tier_num, tr_lbl, why = _gate_tier(bp, bp_half, _started)
+            _half_names = (["weather"] if wind != 0 else []) + (["injury presets"] if (abs(a_net_inj) + abs(h_net_inj)) > 0 else []) \
+                + (["red-zone / turnover regression"] if (abs(reg_a) + abs(reg_h)) > 0.05 else [])
+            tier_num, tr_lbl, why = _gate_tier(bp, bp_half, _started, _half_names)
 
             st.session_state.res = {
                 "at": away_t, "ht": home_t, "as": a_sprd, "hs": h_sprd, "ou": ou_tot,
@@ -3496,7 +3507,7 @@ with tab_sim:
                 "pwr_w": pwr_w,
                 "pwr_shift_h": pwr_w * ((h_pwr - h_veg) - (a_pwr - a_veg)),
                 "adj_shift_h": float((reg_h - reg_a) + (h_net_inj - a_net_inj)),
-                "bp_half": bp_half, "started": bool(_started), "tier_raw": _tier_of(bp),
+                "bp_half": bp_half, "started": bool(_started), "tier_raw": _tier_of(bp), "half_names": _half_names,
                 "ac_h": ac_s, "hc_h": 100.0 - ac_s, "ov_h": ov_s, "un_h": 100.0 - ov_s
             }
 
@@ -3689,7 +3700,8 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v60. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v61. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **NFL regression terms (v61):** The red-zone / turnover regression is halved and capped at +/-1.5 points per team (`NFL_REG_WEIGHT`, `NFL_REG_CAP`). A backup or third-string QB who is out (no snap history) no longer triggers the QB1 Out suggestion.
     * **Injury presets and the total (v59):** An injury preset keeps its full effect on the point margin, but only half of its effect on the combined total (`NFL_INJ_TOTAL_PASS = 0.5`), so one deduction can't create an Under on its own.
     * **True tiers (v58):** Every play is stress-tested: the sim is re-run with the hand-set adjustments (wind, injury presets, regression) cut in half, and the tier uses the lower of the two win probabilities. A game that has kicked off is never a play.
     * **Power-blend guard (v57):** The 15% power blend uses season-long ratings. Each team gets a lost-impact score from out players (QB1 = 1.0, skill / OL starters 0.25, defensive starters 0.15) and the power weight becomes `15% x (1 - lost impact)` using the worse team. A caption shows when it is reduced, and the result shows where the gap vs Vegas comes from.
