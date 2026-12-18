@@ -1,4 +1,6 @@
-# Degen Sim Lab — app v61
+# Degen Sim Lab — app v63
+# v63: Stress-tested numbers everywhere you share a pick: the ATS cover and Total boxes now show the stress-tested % (each side's lower number), the copy-report lists full model -> stress-tested for the spread and total plus what was halved, the power weight and the gap breakdown, and the tweet says 'stress-tested'. Moneyline / projected score / model line stay full-model and are labeled that way.
+# v62: The top bet card, edge, progress bar, tweet and GameLog now show the STRESS-TESTED win probability (the lower of the full model and the 'hand-set adjustments halved' run), and the best play is the side with the best stress-tested probability. The full-model number is still shown in the cover / total boxes and the stress-test line.
 # v61: NFL fixes from the SF @ LAC run: (1) a backup / third-string QB who is out (no snap history) is no longer treated as QB1 Out, so the real injuries (starters out) get suggested again; (2) the Tier 3 downgrade text now names the adjustments that were actually halved; (3) the red-zone / turnover regression terms are halved and capped at +/-1.5 pts per team (NFL_REG_WEIGHT / NFL_REG_CAP) because they were creating most of the edge on their own.
 # v60: NBA injury presets get the same treatment as NFL (v59): the full effect on the point margin is kept, but only NBA_INJ_TOTAL_PASS (0.5) of the effect on the combined total, so a single preset can't create an Under / Over lean by itself.
 # v59: NFL injury presets no longer swing the TOTAL as hard as the margin. Each preset's effect on the combined score is scaled by NFL_INJ_TOTAL_PASS (0.5) while the margin effect is kept exactly, so a single -3.0 preset can't by itself create an Under lean. Change the constant to 1.0 for the old behavior or 0.0 for margin-only.
@@ -1291,6 +1293,12 @@ def _split_total_effect(a_net, h_net, p=NFL_INJ_TOTAL_PASS):
     t = (a_net + h_net) * p
     return (t + m) / 2.0, (t - m) / 2.0
 
+def _eff_probs(r):
+    """v63: per-side stress-tested probability = the lower of the full model and the 'hand-set adjustments halved' run."""
+    def g(k, h):
+        return min(r[k], r[h]) if r.get(h) is not None else r[k]
+    return g("ac", "ac_h"), g("hc", "hc_h"), g("ov", "ov_h"), g("un", "un_h")
+
 def _game_started(dt_utc):
     try:
         return (dt_utc - datetime.now(ZoneInfo("UTC"))).total_seconds() < 0
@@ -1298,29 +1306,27 @@ def _game_started(dt_utc):
         return False
 
 def _gate_tier(bp, bp_half, started=False, adj_names=None):
-    """v58: (tier, label, why). The tier uses the LOWER of the full-model and the 'hand-set adjustments halved' win probability,
-    so a play that exists only because of guessed rest / injury / weather numbers is not labeled Tier 1 or 2."""
+    """v62: (tier, label, why). `bp` is the FULL-model win probability; the tier and the card use the LOWER of it and the stress-tested one
+    (hand-set adjustments halved), so a play that exists only because of guessed rest / injury / weather / regression numbers is not Tier 1 or 2."""
     labels = {1: "Tier 1 · Strong Play (56%+)", 2: "Tier 2 · Playable Lean (53.5–55.9%)", 3: "Tier 3 · Pass (<53.5%)"}
-    edge = bp - 52.4
     if started:
         return 3, labels[3], "Game already started — not a pre-game play."
     eff = bp if bp_half is None else min(bp, bp_half)
+    edge = eff - 52.4
     raw_t, t = _tier_of(bp), _tier_of(eff)
     adj = " and ".join(adj_names) if adj_names else "hand-set adjustments"
-    half_txt = "" if bp_half is None else f" ({bp_half:.1f}% with the {adj} halved)"
+    full_txt = "" if bp_half is None or abs(bp - eff) < 0.05 else f" (full model {bp:.1f}%, shown lower after halving the {adj})"
     if t == 1:
-        why = f"Clears the 56.0% Tier 1 threshold and beats -110 break-even (52.4%) by +{edge:.1f}%{half_txt}."
+        why = f"Stress-tested {eff:.1f}% clears the 56.0% Tier 1 threshold and beats -110 break-even (52.4%) by +{edge:.1f}%{full_txt}."
     elif t == 2:
-        why = f"Beats -110 break-even (52.4%) by +{edge:.1f}%, sitting in the playable Tier 2 range{half_txt}."
+        why = f"Stress-tested {eff:.1f}% beats -110 break-even (52.4%) by +{edge:.1f}%, sitting in the playable Tier 2 range{full_txt}."
+        if raw_t < t:
+            why += f" Full model alone would be Tier {raw_t}."
     elif raw_t < 3:
-        why = (f"Downgraded to Tier 3: {bp:.1f}% falls to {bp_half:.1f}% after halving the {adj}, "
+        why = (f"Downgraded to Tier 3: the full model's {bp:.1f}% falls to {eff:.1f}% after halving the {adj}, "
                f"so this edge depends on hand-set numbers, not data.")
     else:
         why = f"Below the 53.5% playable threshold ({edge:+.1f}% vs break-even) — tight market line, recommend pass."
-    if t < raw_t:
-        pass
-    elif t > raw_t and t < 3:
-        why += f" (Raw {bp:.1f}% would be Tier {raw_t}; capped by the stress test.)"
     return t, labels[t], why
 
 def _render_gap_info(r, disp=None):
@@ -1332,8 +1338,8 @@ def _render_gap_info(r, disp=None):
     pw = float(r.get("pwr_w", POWER_BASE_W))
     if r.get("bp_half") is not None:
         _hn = " and ".join(r.get("half_names") or []) or "hand-set adjustments"
-        st.caption(f"🧪 Stress test: {r['bb']} is {r['bp']:.1f}% in the full model and {r['bp_half']:.1f}% with the {_hn} halved. "
-                   f"Tiers use the lower number.")
+        st.caption(f"🧪 Stress test: {r['bb']} is {r.get('bp_full', r['bp']):.1f}% in the full model and {r['bp_half']:.1f}% with the {_hn} halved. "
+                   f"The bet card and tier use the lower number ({r['bp']:.1f}%).")
     st.caption(f"🔎 Where the gap vs Vegas comes from (home-margin points; + favors {d(r['ht'])}, − favors {d(r['at'])}): "
                f"power blend {p:+.1f} (weight {pw * 100:.0f}%), rest / injury / other cards {a:+.1f}.")
     tot = abs(p) + abs(a)
@@ -1477,8 +1483,8 @@ def build_log_row(r, game_date):
         "ML Pick": ml_pick, "ML Fair Odds": ml_odds,
         "Away Cover %": round(r["ac"], 1), "Home Cover %": round(r["hc"], 1),
         "Over %": round(r["ov"], 1), "Under %": round(r["un"], 1),
-        "Spread Side": sp_side, "Spread Pick": sp_pick, "Spread Pick %": round(sp_pct, 1), "Spread Tier": (3 if r.get("started") else _tier_of(sp_eff)),
-        "Total Side": tt_side, "Total Pick": tt_pick, "Total Pick %": round(tt_pct, 1), "Total Tier": (3 if r.get("started") else _tier_of(tt_eff)),
+        "Spread Side": sp_side, "Spread Pick": sp_pick, "Spread Pick %": round(sp_eff, 1), "Spread Tier": (3 if r.get("started") else _tier_of(sp_eff)),
+        "Total Side": tt_side, "Total Pick": tt_pick, "Total Pick %": round(tt_eff, 1), "Total Tier": (3 if r.get("started") else _tier_of(tt_eff)),
         "Best Play": r["bb"], "Best Tier": r["tier_num"],
         "Wind Setting": r.get("ctx_wind", ""), "Script Setting": r.get("ctx_script", ""),
         "Away Injury": r.get("ctx_a_inj", ""), "Home Injury": r.get("ctx_h_inj", ""),
@@ -1704,12 +1710,12 @@ def build_tweet(r, week_label="", emoji="🏈", league="NFL"):
     """Copy-ready post, kept under 280 characters."""
     _tag = f"{league} {week_label}".strip() if (week_label or league != "NFL") else ""
     head = f"{emoji} {r['at']} @ {r['ht']}" + (f" · {_tag}" if _tag else "")
-    proj = f"Proj: {r['at']} {r['pa']:.1f} – {r['ht']} {r['ph']:.1f}"
-    model = f"Model line: {r['ht']} {r['ps']:+.1f} (Vegas {r['hs']:+.1f}) | Total {r['pt']:.1f} (O/U {r['ou']})"
+    proj = f"Proj (full model): {r['at']} {r['pa']:.1f} – {r['ht']} {r['ph']:.1f}"
+    model = f"Full-model line: {r['ht']} {r['ps']:+.1f} (Vegas {r['hs']:+.1f}) | Total {r['pt']:.1f} (O/U {r['ou']})"
     if r["tier_num"] == 3:
-        play = f"🎯 Official play: PASS (best lean {r['bb']} {r['bp']:.1f}%, edge {r['edge']:+.1f}% vs 52.4% BE)"
+        play = f"🎯 Official play: PASS (best lean {r['bb']} {r['bp']:.1f}% stress-tested, edge {r['edge']:+.1f}% vs 52.4% BE)"
     else:
-        play = f"🎯 {r['bb']} — {r['bp']:.1f}% win prob · Tier {r['tier_num']} · edge {r['edge']:+.1f}% vs 52.4% BE"
+        play = f"🎯 {r['bb']} — {r['bp']:.1f}% stress-tested win prob · Tier {r['tier_num']} · edge {r['edge']:+.1f}% vs 52.4% BE"
     for tail in (f"\n#{league} #DegenSimLab", ""):
         post = "\n".join([head, proj, model, play]) + tail
         if _x_len(post) <= 280:
@@ -2392,12 +2398,14 @@ def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, scrip
     bets_s = [ac_s, 100.0 - ac_s, ov_s, 100.0 - ov_s]
     bets = {f"{NBA_DISPLAY.get(away_t, away_t)} {a_sprd:+.1f}": a_cov, f"{NBA_DISPLAY.get(home_t, home_t)} {h_sprd:+.1f}": h_cov,
             f"Over {ou_tot}": ov_p, f"Under {ou_tot}": un_p}
-    bb = max(bets, key=bets.get)
-    bp = bets[bb]
+    _eff = {k: min(v_, bets_s[i_]) for i_, (k, v_) in enumerate(bets.items())}     # v62: stress-tested probability per bet
+    bb = max(_eff, key=_eff.get)
+    bp = _eff[bb]
+    bp_full = bets[bb]
     bp_half = bets_s[list(bets.keys()).index(bb)]
     edge = bp - 52.4
     half_names = (["rest card"] if abs(rm_a) > 0 else []) + (["injury presets"] if (abs(a_net) + abs(h_net)) > 0 else [])
-    tier, tr_lbl, why = _gate_tier(bp, bp_half, started, half_names)
+    tier, tr_lbl, why = _gate_tier(bp_full, bp_half, started, half_names)
 
     r = {"at": away_t, "ht": home_t, "as": a_sprd, "hs": h_sprd, "ou": ou_tot,
          "pa": pa, "ph": ph, "ps": pa - ph, "pt": pa + ph,
@@ -2405,7 +2413,7 @@ def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, scrip
          "ac": a_cov, "hc": h_cov, "ov": ov_p, "un": un_p,
          "bb": bb, "bp": bp, "edge": edge, "tier_num": tier, "tr": tr_lbl, "why": why,
          "shift_tot": shift_tot, "shift_ats": shift_ats, "week": "",
-         "bp_half": bp_half, "started": bool(started), "tier_raw": _tier_of(bp), "half_names": half_names,
+         "bp_half": bp_half, "bp_full": bp_full, "started": bool(started), "tier_raw": _tier_of(bp_full), "half_names": half_names,
          "ac_h": ac_s, "hc_h": 100.0 - ac_s, "ov_h": ov_s, "un_h": 100.0 - ov_s,
          "pwr_w": float(pwr_w),
          "pwr_shift_h": float(pwr_w) * ((h_pwr - h_veg) - (a_pwr - a_veg)),
@@ -2758,14 +2766,16 @@ def render_nba(banner_ph):
                 m1.metric("Proj Score", f"{r['pa']:.1f} - {r['ph']:.1f}")
                 m2.metric("Model Home Line", f"{r['ps']:+.1f}", delta=f"{r['ps'] - r['hs']:+.1f} vs Vegas", delta_color="off")
                 m3.metric("Model Total", f"{r['pt']:.1f}", delta=f"{r['pt'] - r['ou']:+.1f} vs Vegas", delta_color="off")
-                st.write(f"**Moneyline Win % (Fair Odds):** {fmt(r['at'])} **{r['aw']:.1f}%** (`{r['aml']}`) | {fmt(r['ht'])} **{r['hw']:.1f}%** (`{r['hml']}`)")
+                st.write(f"**Moneyline Win % (full model, Fair Odds):** {fmt(r['at'])} **{r['aw']:.1f}%** (`{r['aml']}`) | {fmt(r['ht'])} **{r['hw']:.1f}%** (`{r['hml']}`)")
+                _ae, _he, _oe, _ue = _eff_probs(r)
                 b1, b2 = st.columns(2)
-                b1.info(f"**ATS Cover %**\n\n• {fmt(r['at'])} ({r['as']:+.1f}): **{r['ac']:.1f}%**\n\n• {fmt(r['ht'])} ({r['hs']:+.1f}): **{r['hc']:.1f}%**")
-                b2.info(f"**Total %**\n\n• Over {r['ou']}: **{r['ov']:.1f}%**\n\n• Under {r['ou']}: **{r['un']:.1f}%**")
+                b1.info(f"**ATS Cover % (stress-tested)**\n\n• {fmt(r['at'])} ({r['as']:+.1f}): **{_ae:.1f}%**\n\n• {fmt(r['ht'])} ({r['hs']:+.1f}): **{_he:.1f}%**")
+                b2.info(f"**Total % (stress-tested)**\n\n• Over {r['ou']}: **{_oe:.1f}%**\n\n• Under {r['ou']}: **{_ue:.1f}%**")
+                st.caption("Stress-tested = the lower of the full model and the run with the hand-set adjustments halved. Each side shows its own lower number, so a pair can sum to under 100%.")
                 t_num = r["tier_num"]
                 st.markdown(
                     f"<div class='tier-card-t{t_num}'><span class='tier-pill-t{t_num}'>🏆 {r['tr']}</span>"
-                    f"<div class='tier-main-pick'>🎯 {r['bb']} — {r['bp']:.1f}% Win Prob</div>"
+                    f"<div class='tier-main-pick'>🎯 {r['bb']} — {r['bp']:.1f}% Win Prob (stress-tested)</div>"
                     f"<div class='tier-stats-row'>Edge vs Break-Even: <b>{r['edge']:+.1f}%</b> · "
                     f"Model Line: <b>{fmt(r['ht'])} {r['ps']:+.1f}</b> (Vegas {r['hs']:+.1f}) · "
                     f"Model Total: <b>{r['pt']:.1f}</b> (Vegas {r['ou']})</div>"
@@ -3007,7 +3017,7 @@ def _ai_prompt(sport, r, facts, cards, picks, search=False):
         f"- Projected score {r['at']} {r['pa']:.1f} - {r['ht']} {r['ph']:.1f}; model home line {r['ps']:+.1f}; model total {r['pt']:.1f}",
         f"- Cover %: {r['at']} {r['ac']:.1f} / {r['ht']} {r['hc']:.1f}; Over {r['ov']:.1f} / Under {r['un']:.1f}",
         f"- Best play: {r['bb']} at {r['bp']:.1f}% ({r['tr']}); break-even is 52.4%, Tier 2 starts at 53.5%, Tier 1 at 56%",
-        (f"- Stress test: {r['bp_half']:.1f}% with the hand-set adjustments halved (the tier uses the lower number)" if r.get("bp_half") is not None else "- Stress test: n/a"),
+        (f"- Stress test: the full model gave {r.get('bp_full', r['bp']):.1f}% and {r['bp_half']:.1f}% with the hand-set adjustments halved; the best-play number above is the lower, stress-tested one" if r.get("bp_half") is not None else "- Stress test: n/a"),
         "",
         "FACTS:",
     ] + [f"- {_plain(x)}" for x in facts] + ["", "CARDS:"]
@@ -3137,13 +3147,22 @@ def build_report(title, line_text, facts, cards, r=None, disp=None, prefix=None)
         L.append(f"- {c['title']}: set to {c['current']} | suggested: {c['suggested']} | {_plain(c['why'])}")
     if r:
         L += ["", "RESULT",
-              f"Projected score: {d(r['at'])} {r['pa']:.1f} - {d(r['ht'])} {r['ph']:.1f}",
-              f"Model home line {r['ps']:+.1f} (Vegas {r['hs']:+.1f}); model total {r['pt']:.1f} (Vegas {r['ou']})",
-              f"Moneyline: {d(r['at'])} {r['aw']:.1f}% ({r['aml']}) | {d(r['ht'])} {r['hw']:.1f}% ({r['hml']})",
-              f"Cover: {d(r['at'])} {r['as']:+.1f} {r['ac']:.1f}% | {d(r['ht'])} {r['hs']:+.1f} {r['hc']:.1f}%",
-              f"Total: Over {r['ou']} {r['ov']:.1f}% | Under {r['ou']} {r['un']:.1f}%",
-              f"{r['tr']} — {r['bb']} at {r['bp']:.1f}% (edge {r['edge']:+.1f}% vs break-even)",
+              f"Projected score (full model): {d(r['at'])} {r['pa']:.1f} - {d(r['ht'])} {r['ph']:.1f}",
+              f"Model home line {r['ps']:+.1f} (Vegas {r['hs']:+.1f}); model total {r['pt']:.1f} (Vegas {r['ou']}) — full model",
+              f"Moneyline (full model): {d(r['at'])} {r['aw']:.1f}% ({r['aml']}) | {d(r['ht'])} {r['hw']:.1f}% ({r['hml']})",
+              f"Cover (stress-tested): {d(r['at'])} {r['as']:+.1f} {_eff_probs(r)[0]:.1f}% | {d(r['ht'])} {r['hs']:+.1f} {_eff_probs(r)[1]:.1f}%",
+              f"Total (stress-tested): Over {r['ou']} {_eff_probs(r)[2]:.1f}% | Under {r['ou']} {_eff_probs(r)[3]:.1f}%",
+              f"{r['tr']} — {r['bb']} at {r['bp']:.1f}% stress-tested (edge {r['edge']:+.1f}% vs break-even)",
               _plain(r["why"])]
+        if r.get("bp_half") is not None:
+            _hn = " and ".join(r.get("half_names") or []) or "hand-set adjustments"
+            L += ["", f"STRESS TEST (full model -> with the {_hn} halved; the card and tier use the lower number per side)",
+                  f"- Spread: {d(r['at'])} {r['as']:+.1f} {r['ac']:.1f}% -> {r['ac_h']:.1f}% | {d(r['ht'])} {r['hs']:+.1f} {r['hc']:.1f}% -> {r['hc_h']:.1f}%",
+                  f"- Total: Over {r['ou']} {r['ov']:.1f}% -> {r['ov_h']:.1f}% | Under {r['ou']} {r['un']:.1f}% -> {r['un_h']:.1f}%",
+                  f"- Best play {r['bb']}: {r.get('bp_full', r['bp']):.1f}% full model, {r['bp_half']:.1f}% halved, {r['bp']:.1f}% used"]
+            if r.get("pwr_w") is not None and r.get("pwr_shift_h") is not None:
+                L.append(f"- Power-blend weight {r['pwr_w'] * 100:.0f}% (normal {POWER_BASE_W * 100:.0f}%); gap vs Vegas in home-margin points (+ favors {d(r['ht'])}): "
+                         f"power blend {r['pwr_shift_h']:+.1f}, rest / injury / other {r['adj_shift_h']:+.1f}")
         ai = st.session_state.get(f"{prefix}_ai") if prefix else None
         if ai and ai.get("sig") == _ai_sig(r, cards):
             o = ai["res"]["overall"]
@@ -3476,10 +3495,6 @@ with tab_sim:
                 f"Over {ou_tot}": ov_p,
                 f"Under {ou_tot}": un_p
             }
-            bb = max(bets, key=bets.get)
-            bp = bets[bb]
-            edge_vs_be = bp - 52.4
-
             # v58 stress test: same draws, hand-set adjustments (wind, regression, injury presets) cut in half
             am_s = max(3.0, vw * a_veg + (1 - vw) * a_pwr - pace_d * 0.225 + 0.5 * (wind / 2.0 + reg_a + a_net_inj))
             hm_s = max(3.0, vw * h_veg + (1 - vw) * h_pwr - pace_d * 0.225 + 0.5 * (wind / 2.0 + reg_h + h_net_inj))
@@ -3488,11 +3503,16 @@ with tab_sim:
             ac_s = float(np.clip(raw_ac_s - shift_ats, 0.0, 100.0))
             ov_s = float(np.clip(raw_ov_s - shift_tot, 0.0, 100.0))
             bets_s = [ac_s, 100.0 - ac_s, ov_s, 100.0 - ov_s]
+            _eff = {k: min(v_, bets_s[i_]) for i_, (k, v_) in enumerate(bets.items())}     # v62: stress-tested probability per bet
+            bb = max(_eff, key=_eff.get)
+            bp = _eff[bb]
+            bp_full = bets[bb]
             bp_half = bets_s[list(bets.keys()).index(bb)]
+            edge_vs_be = bp - 52.4
             _started = _game_started(_sg.get("dt"))
             _half_names = (["weather"] if wind != 0 else []) + (["injury presets"] if (abs(a_net_inj) + abs(h_net_inj)) > 0 else []) \
                 + (["red-zone / turnover regression"] if (abs(reg_a) + abs(reg_h)) > 0.05 else [])
-            tier_num, tr_lbl, why = _gate_tier(bp, bp_half, _started, _half_names)
+            tier_num, tr_lbl, why = _gate_tier(bp_full, bp_half, _started, _half_names)
 
             st.session_state.res = {
                 "at": away_t, "ht": home_t, "as": a_sprd, "hs": h_sprd, "ou": ou_tot,
@@ -3507,7 +3527,7 @@ with tab_sim:
                 "pwr_w": pwr_w,
                 "pwr_shift_h": pwr_w * ((h_pwr - h_veg) - (a_pwr - a_veg)),
                 "adj_shift_h": float((reg_h - reg_a) + (h_net_inj - a_net_inj)),
-                "bp_half": bp_half, "started": bool(_started), "tier_raw": _tier_of(bp), "half_names": _half_names,
+                "bp_half": bp_half, "bp_full": bp_full, "started": bool(_started), "tier_raw": _tier_of(bp_full), "half_names": _half_names,
                 "ac_h": ac_s, "hc_h": 100.0 - ac_s, "ov_h": ov_s, "un_h": 100.0 - ov_s
             }
 
@@ -3519,10 +3539,12 @@ with tab_sim:
             m2.metric("Model Home Line", f"{r['ps']:+.1f}", delta=f"{r['ps'] - r['hs']:+.1f} vs Vegas", delta_color="off")
             m3.metric("Model Total", f"{r['pt']:.1f}", delta=f"{r['pt'] - r['ou']:+.1f} vs Vegas", delta_color="off")
 
-            st.write(f"**Moneyline Win % (Fair Odds):** {r['at']} **{r['aw']:.1f}%** (`{r['aml']}`) | {r['ht']} **{r['hw']:.1f}%** (`{r['hml']}`)")
+            st.write(f"**Moneyline Win % (full model, Fair Odds):** {r['at']} **{r['aw']:.1f}%** (`{r['aml']}`) | {r['ht']} **{r['hw']:.1f}%** (`{r['hml']}`)")
+            _ae, _he, _oe, _ue = _eff_probs(r)
             b1, b2 = st.columns(2)
-            b1.info(f"**ATS Cover %**\n\n• {r['at']} ({r['as']:+.1f}): **{r['ac']:.1f}%**\n\n• {r['ht']} ({r['hs']:+.1f}): **{r['hc']:.1f}%**")
-            b2.info(f"**Total %**\n\n• Over {r['ou']}: **{r['ov']:.1f}%**\n\n• Under {r['ou']}: **{r['un']:.1f}%**")
+            b1.info(f"**ATS Cover % (stress-tested)**\n\n• {r['at']} ({r['as']:+.1f}): **{_ae:.1f}%**\n\n• {r['ht']} ({r['hs']:+.1f}): **{_he:.1f}%**")
+            b2.info(f"**Total % (stress-tested)**\n\n• Over {r['ou']}: **{_oe:.1f}%**\n\n• Under {r['ou']}: **{_ue:.1f}%**")
+            st.caption("Stress-tested = the lower of the full model and the run with the hand-set adjustments halved. Each side shows its own lower number, so a pair can sum to under 100%.")
 
             # Eye-Catching Tier Bet Callout Card
             t_num = r["tier_num"]
@@ -3531,7 +3553,7 @@ with tab_sim:
             st.markdown(
                 f"<div class='{card_cls}'>"
                 f"<span class='{pill_cls}'>🏆 {r['tr']}</span>"
-                f"<div class='tier-main-pick'>🎯 {r['bb']} — {r['bp']:.1f}% Win Prob</div>"
+                f"<div class='tier-main-pick'>🎯 {r['bb']} — {r['bp']:.1f}% Win Prob (stress-tested)</div>"
                 f"<div class='tier-stats-row'>"
                 f"Edge vs Break-Even: <b>{r['edge']:+.1f}%</b> · "
                 f"Model Line: <b>{r['ht']} {r['ps']:+.1f}</b> (Vegas {r['hs']:+.1f}) · "
@@ -3700,7 +3722,7 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v61. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v63. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **NFL regression terms (v61):** The red-zone / turnover regression is halved and capped at +/-1.5 points per team (`NFL_REG_WEIGHT`, `NFL_REG_CAP`). A backup or third-string QB who is out (no snap history) no longer triggers the QB1 Out suggestion.
     * **Injury presets and the total (v59):** An injury preset keeps its full effect on the point margin, but only half of its effect on the combined total (`NFL_INJ_TOTAL_PASS = 0.5`), so one deduction can't create an Under on its own.
     * **True tiers (v58):** Every play is stress-tested: the sim is re-run with the hand-set adjustments (wind, injury presets, regression) cut in half, and the tier uses the lower of the two win probabilities. A game that has kicked off is never a play.
