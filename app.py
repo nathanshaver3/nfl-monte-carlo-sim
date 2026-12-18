@@ -1,4 +1,5 @@
-# Degen Sim Lab — app v55
+# Degen Sim Lab — app v56
+# v56: NBA rotation players who are out now get a proper suggestion (small -0.5 only if the report is under 3 hours old, otherwise neutral) instead of being called "low-minute depth"; standard back-to-backs are suggested as Neutral (the -1.5 is suggested only when it is also a 3rd game in 4 nights; manual matchups never suggest a rest deduction); a re-listed injury keeps its ORIGINAL report time so it is not re-tagged BREAKING; AI Review gets a back-to-back rule and the deduction guard now covers 'Rotation Player Out'; ESPN 404 on a player with no stats is treated as 0 games instead of an error.
 # v55: NBA injury cards use report AGE (late-scratch presets only for reports under 3 hours old; a fresh report is never auto-labeled long-term); AI judges the CURRENT setting and follows the priced-in rule; line-move tracker with a "Use current ESPN line" button.
 # v54: "📋 Copy full report" box (one tap copies the whole page as plain text) for NFL and NBA. Nothing else changed.
 # v53: AI Review tries up to 3 Gemini models (25s each, fast Flash-Lite first, only models your key can call) and has a Troubleshoot button.
@@ -1794,6 +1795,8 @@ def _match_leader(rows, name, team_short):
 def _fetch_nba_player(athlete_id):
     url = f"https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{athlete_id}/stats"
     resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
+    if resp.status_code == 404:
+        return {"gp": 0, "mpg": 0.0, "ppg": 0.0}   # v56: no stats page = no games played this season (treated as long-term / depth)
     resp.raise_for_status()
     prof = _parse_nba_player_stats(resp.json())
     if prof is None:
@@ -1859,6 +1862,22 @@ def _age_txt(age):
 _LONG_NOTE = re.compile(r"season|indefinite|surgery|weeks|months|extended|rehab|recover|torn|rupture|fractur|expected to miss|return", re.I)
 NBA_BREAKING_HOURS = 3.0
 
+def _nba_effective_date(team_short, q):
+    """v56: ESPN resets an injury's date when a player is re-listed with the same status and note. Remember the FIRST date seen this session
+    for that (team, player, status, note) and keep using it, so an afternoon re-listing is not re-tagged BREAKING."""
+    seen = st.session_state.setdefault("_nba_first_seen", {})
+    key = (str(team_short), str(q.get("name")), str(q.get("status")), re.sub(r"\W+", " ", str(q.get("note", ""))).strip().lower()[:80])
+    cur, prev = q.get("date"), seen.get(key)
+    a_cur = _age_hours(cur)
+    if prev is None:
+        seen[key] = cur
+        return cur, False
+    a_prev = _age_hours(prev)
+    if a_prev is not None and (a_cur is None or a_prev > a_cur + 0.05):
+        return prev, True
+    seen[key] = cur
+    return cur, False
+
 def nba_annotate(plist, team_gp=None, team_short=None):
     """Adds role (minutes/points), report age and availability. 'breaking' = report under 3 hours old and not a long-term note."""
     out = []
@@ -1866,7 +1885,9 @@ def nba_annotate(plist, team_gp=None, team_short=None):
         q = dict(p)
         q["avail"], q["role"] = "n/a", None
         if q["status"] in ("Out", "Doubtful"):
-            age = _age_hours(q.get("date"))
+            eff_date, relisted = _nba_effective_date(team_short, q)
+            age = _age_hours(eff_date)
+            q["relisted"] = relisted
             q["age"] = age
             q["fresh"] = age is not None and age <= 30.0
             long_note = bool(_LONG_NOTE.search(str(q.get("note", ""))))
@@ -1910,6 +1931,9 @@ def nba_suggest_preset(plist):
     rep = _age_txt(min(ages) if ages else None)
     names = lambda ps: ", ".join(f"{p['name']} ({p.get('mpg', 0):.0f} mpg)" for p in ps[:3])
     tail = (" Also: " + "; ".join(notes[:3]) + ".") if notes else ""
+    rots = [p for p in live if p.get("role") == "rotation"]
+    if rots and key_ps:
+        tail += f" Rotation also out: {names(rots)}."
     if brk:
         bstars = [p for p in brk if p.get("role") == "star"]
         if len(brk) >= 2:
@@ -1917,6 +1941,12 @@ def nba_suggest_preset(plist):
         if bstars:
             return NBA_INJ_LABELS[2], f"Star {names(brk)} newly ruled out ({_age_txt(brk[0]['age'])}) — use only if the line hasn't moved yet.{tail}"
         return NBA_INJ_LABELS[3], f"Starter {names(brk)} newly ruled out ({_age_txt(brk[0]['age'])}) — use only if the line hasn't moved yet.{tail}"
+    if rots and not key_ps:
+        rbrk = [p for p in rots if p.get("breaking")]
+        if rbrk:
+            return NBA_INJ_LABELS[6], f"Rotation {names(rbrk)} newly ruled out ({_age_txt(min(p['age'] for p in rbrk))}) — small impact; use only if the line hasn't moved yet.{tail}"
+        r_ages = [p["age"] for p in rots if p.get("age") is not None]
+        return NBA_NEUTRAL_INJ, f"Rotation {names(rots)} out; {_age_txt(min(r_ages) if r_ages else None)} — the line already reflects it.{tail}"
     if len(key_ps) >= 2:
         return NBA_INJ_LABELS[4], f"{names(key_ps)} out; {rep} — the line already reflects it, so variance only.{tail}"
     if stars:
@@ -1965,22 +1995,41 @@ def nba_render_injury_box(team_short, plist, sel_key):
 
 # ---------- NBA rest + script recommendations ----------
 def nba_rest_rec(away, home, game_dt):
-    d = (game_dt.astimezone(ET_ZONE).date() if game_dt else datetime.now(ET_ZONE).date()) - timedelta(days=1)
-    j = _get_scoreboard(d.strftime("%Y%m%d"), "nba")
-    if not j:
+    """v56: a standard back-to-back is suggested as Neutral (markets price it). -1.5 is suggested only when the tired team is also playing its
+    3rd game in 4 nights. A manual matchup (no game time) is checked against today's schedule but never suggests a deduction."""
+    manual = game_dt is None
+    base = (game_dt.astimezone(ET_ZONE).date() if game_dt else datetime.now(ET_ZONE).date())
+
+    def _played(days_back):
+        j = _get_scoreboard((base - timedelta(days=days_back)).strftime("%Y%m%d"), "nba")
+        if not j:
+            return None
+        out = set()
+        for g in _parse_scoreboard(j, "nba")[1]["games"]:
+            out.add(g["away"])
+            out.add(g["home"])
+        return out
+
+    played = _played(1)
+    if played is None:
         return NBA_REST_LABELS[0], "Couldn't check yesterday's games — verify rest and travel pregame."
-    played = set()
-    for g in _parse_scoreboard(j, "nba")[1]["games"]:
-        played.add(g["away"])
-        played.add(g["home"])
     a_b2b, h_b2b = away in played, home in played
+    if manual:
+        who = " and ".join(NBA_DISPLAY.get(x, x) for x, f in ((away, a_b2b), (home, h_b2b)) if f)
+        note = f"{who} played yesterday per today's schedule — " if who else "Neither team played yesterday per today's schedule — "
+        return NBA_REST_LABELS[0], "Manual matchup (not on the active slate): " + note + "verify the game date and rest pregame. Markets already price back-to-backs."
     if a_b2b and h_b2b:
-        return NBA_REST_LABELS[3], "Both teams played yesterday, so rest roughly cancels. Markets already price back-to-backs."
-    if a_b2b:
-        return NBA_REST_LABELS[1], f"{NBA_DISPLAY.get(away, away)} played yesterday (second night of a back-to-back). Markets already price this."
-    if h_b2b:
-        return NBA_REST_LABELS[2], f"{NBA_DISPLAY.get(home, home)} played yesterday (second night of a back-to-back). Markets already price this."
-    return NBA_REST_LABELS[0], "Neither team played yesterday — standard rest."
+        return NBA_REST_LABELS[0], "Both teams played yesterday, so rest roughly cancels. Markets already price back-to-backs."
+    if not a_b2b and not h_b2b:
+        return NBA_REST_LABELS[0], "Neither team played yesterday — standard rest."
+    tired, is_away = (away, True) if a_b2b else (home, False)
+    p2, p3 = _played(2), _played(3)
+    stacked = bool((p2 and tired in p2) or (p3 and tired in p3))
+    nm = NBA_DISPLAY.get(tired, tired)
+    if stacked:
+        return (NBA_REST_LABELS[1] if is_away else NBA_REST_LABELS[2],
+                f"{nm} played yesterday and also earlier in the last 3 days (3rd game in 4 nights). Markets price a normal back-to-back, but stacked fatigue may be under-priced — the -1.5 is optional.")
+    return NBA_REST_LABELS[0], f"{nm} played yesterday (second night of a back-to-back) — markets already price this; leave Neutral unless there is unpriced travel or overtime."
 
 def nba_script_rec(h_sprd, ou_tot, pace_d, avg_total):
     """Returns (script label, reason). Slow games tighten both teams' scoring; blowouts lower the teams' correlation."""
@@ -2253,9 +2302,9 @@ NBA_HOW_TEXT = """
     * **Same workflow as NFL:** Quick-Load a game from today's ESPN slate (or pick two teams), review the line, run 10,000 trials, and log and grade the game. Tiers, break-even (`52.4%`) and the neutral-first rule are identical.
     * **85/15 Market Blend:** 85% of each team's expected score comes from the Vegas line and total; 15% comes from TeamRankings points scored and allowed (season, home/away split, and a lighter Last-3 weight because 3 NBA games is a small sample).
     * **NBA Score Shape:** Scores are close to bell-shaped (no key numbers like the NFL). Each team's score has a standard deviation of about `10.5` points (scaled by the square root of the game total versus the day's average total) and the two teams are positively correlated, which gives a margin standard deviation of about `12` points, in line with commonly used NBA values. Ties go to simulated overtime periods.
-    * **Rest instead of Weather:** The dropdown replaces weather. The app checks yesterday's ESPN scoreboard for back-to-backs. The `-1.5` back-to-back value is a hand-set guess, and markets already price rest, so leave it neutral unless you have a reason.
+    * **Rest instead of Weather:** The dropdown replaces weather. The app checks yesterday's ESPN scoreboard for back-to-backs. Standard back-to-backs are suggested as Neutral because markets already price them. The `-1.5` value (a hand-set guess) is suggested only when the back-to-back is also a 3rd game in 4 nights, and is otherwise a manual override.
     * **Game Script:** Normal, Shootout, Grind or Blowout sets how strongly the two teams' scores move together and nudges how wide the scoring swings are (Grind a little tighter, Shootout a little wider, Blowout lowers the correlation). It changes the spread of outcomes, not the average. These values are hand-set, not fitted.
-    * **Injuries:** ESPN's injury report plus each player's minutes and points per game (from ESPN's season leaderboard, matched by name and team) classify players as star, starter, rotation or depth. NBA injury news reaches the line fast, so the suggestion only offers a score deduction when ESPN's report is under 3 hours old and isn't a long-term note. Older reports get a variance-only option. Otherwise it suggests a variance-only option. All presets are hand-set guesses, not fitted to data. If minutes data can't be matched, the card says so.
+    * **Injuries:** ESPN's injury report plus each player's minutes and points per game (from ESPN's season leaderboard, matched by name and team) classify players as star, starter, rotation or depth. NBA injury news reaches the line fast, so the suggestion only offers a score deduction when ESPN's report is under 3 hours old and isn't a long-term note. Older reports get a variance-only option. A rotation player who is out (about 14-25 mpg) gets the small Rotation Player Out (-0.5) option only when the report is under 3 hours old; otherwise it stays neutral. A re-listed injury keeps its original report time. Otherwise it suggests a variance-only option. All presets are hand-set guesses, not fitted to data. If minutes data can't be matched, the card says so.
     * **Bias Correction:** Every run also simulates a market-only game on the same random draws and subtracts that baseline's lean from Cover %, Over % and Under %. Moneyline % and projected scores are not corrected.
     * **AI Review:** After a run, one tap sends the cards, result, ESPN injury notes and recent team headlines to Gemini for a second opinion (agree / disagree / unsure per card, plus an overall confirm / downgrade / pass). It can only pick presets that already exist, never changes your settings on its own, can't see line movement, and can be wrong. The verdict is saved in the GameLog so you can check later whether it helped.
     * **GameLog:** Separate from the NFL log. Logs the rest, script and injury settings, supports ESPN auto-grade, and has the iPhone-safe CSV box. It resets when the app restarts, so export it.
@@ -2661,7 +2710,8 @@ def _ai_prompt(sport, r, facts, cards, picks, search=False):
         "RULES:",
         news_rule,
         "- The Vegas line already contains most public information. Absences reported more than about 3 hours ago, and all long-term injuries, are already in the line: the right setting for them is neutral / Healthy / a 'Priced In' option.",
-        "- A deduction preset (any preset containing 'Late') is allowed ONLY if a source or injury note dated within the last 3 hours shows a player was newly ruled out. Otherwise never choose one.",
+        "- Back-to-back games are on the public NBA schedule and are already priced into opening lines: default to Neutral (0.0) on Rest / Schedule. Prefer a non-neutral rest preset only for specific unpriced travel / flight-delay news or a stacked schedule (3rd game in 4 nights) shown in the facts.",
+        "- A deduction preset (any preset containing 'Late', or 'Rotation Player Out') is allowed ONLY if a source or injury note dated within the last 3 hours shows a player was newly ruled out. Otherwise never choose one.",
         "- Each verdict is about the card's CURRENT setting: 'agree' if the current setting is reasonable, 'disagree' only if a different allowed preset is clearly better. The app's suggestion is only a reference; do not agree with it by default.",
         "- For each card you may ONLY choose a preset from that card's allowed list, copied exactly. Otherwise leave the preset empty.",
         "- Use confidence 'high' only if several independent facts agree. If the simulator's best play is below 53.5% (Tier 3), the overall action should be 'pass' unless the facts show the simulator is missing something important.",
@@ -2698,7 +2748,7 @@ def _ai_validate(obj, cards, picks):
         preset = str(x.get("preset", "")).strip()
         if verdict != "disagree" or preset not in c["opts"] or preset == c["current"]:
             preset = ""
-        if "Late" in preset and preset != str(c["suggested"]):
+        if ("Late" in preset or "Rotation Player Out" in preset) and preset != str(c["suggested"]):
             preset = ""          # a deduction preset is only allowed when it is the app's own brand-new-news suggestion
         out["cards"][c["id"]] = {"verdict": verdict, "preset": preset, "reason": _plain(x.get("reason", ""))[:240]}
     o = obj.get("overall") if isinstance(obj.get("overall"), dict) else {}
@@ -3337,6 +3387,6 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v55. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v56. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **Bet Tiers:** **Tier 1** (`56.0%+` Strong), **Tier 2** (`53.5%–55.9%` Playable), **Tier 3** (`<53.5%` Pass). Break-even at `-110` odds is `52.4%`.
     """)
