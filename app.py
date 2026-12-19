@@ -1,4 +1,5 @@
-# Degen Sim Lab — app v67
+# Degen Sim Lab — app v68
+# v68: NFL injury suggestion fix — 2+ defenders out now still suggests 'Def Starters Out — Priced In (+0.5 Opp)' when the only offensive players out are rotation-level (previously one rotation lineman out sent the card to Healthy and silently dropped the defenders).
 # v67: NFL injury report dates now use first-seen tracking like the NBA (ESPN re-dates an entry when game-day inactives post, which made old absences look like breaking news and wrongly triggered the lighter 25% stress haircut). A re-listed absence keeps the earliest date this server saw; a date 6+ days later counts as a new episode. The AI facts say when a date was reset.
 # v66: (1) Tier 2b Lean: a stress-tested 52.9–53.5% play is labeled a small Lean (still Tier 3 internally, so cards/logs/colors are unchanged); the tweet says Lean and the GameLog calibration box tracks Leans separately. (2) An Out player whose ESPN report is 30+ days old (720h) is treated as long-term already in the stats (NBA and NFL) — fixes e.g. a player out since August being counted as a fresh starter absence.
 # v65: NFL now matches the NBA logic from v64: (1) non-QB absences 48h+ old count half toward the power-blend guard (NFL injury reports carry a date, now shown as 'reported Xh ago' in the AI facts too); a QB1 absence always counts in full. (2) The stress test cuts injury presets by only 25% (not 50%) when a starter's absence is under 3h old; weather and regression are still halved.
@@ -1063,8 +1064,10 @@ def _suggest_core(inj_list):
 
     if qb_out:
         return "QB1 Out — Priced In (0.0 | +15% SD)", f"QB {qb_out[0]['name']} Out (Late Scratch if unpriced)."
-    if len(def_out) >= 2 and len(off_out) == 0:
-        return "Def Starters Out — Priced In (+0.5 Opp)", f"{len(def_out)} defenders Out (+0.5 opp; +2.0 if late scratch)."
+    off_core = [p for p in off_out if p.get("role") != "rotation"]      # v68: rotation-level offensive players don't block the defender preset
+    if len(def_out) >= 2 and len(off_core) == 0:
+        _rot = f" Ignored rotation-level offensive player(s): {', '.join(p['name'] for p in off_out[:2])}." if off_out else ""
+        return "Def Starters Out — Priced In (+0.5 Opp)", f"{len(def_out)} defenders Out (+0.5 opp; +2.0 if late scratch).{_rot}"
     eff_ol = [p for p in ol_out if p.get("role") != "rotation"]
     eff_skill = [p for p in skill_out if p.get("role") != "rotation"]
     if len(skill_out) >= 1 and len(eff_skill) + len(eff_ol) >= 2:
@@ -3863,7 +3866,7 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v67. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v68. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **NFL regression terms (v61):** The red-zone / turnover regression is halved and capped at +/-1.5 points per team (`NFL_REG_WEIGHT`, `NFL_REG_CAP`). A backup or third-string QB who is out (no snap history) no longer triggers the QB1 Out suggestion.
     * **Injury presets and the total (v59):** An injury preset keeps its full effect on the point margin, but only half of its effect on the combined total (`NFL_INJ_TOTAL_PASS = 0.5`), so one deduction can't create an Under on its own.
     * **True tiers (v58):** Every play is stress-tested: the sim is re-run with the hand-set adjustments (wind, injury presets, regression) cut in half, and the tier uses the lower of the two win probabilities. A game that has kicked off is never a play.
