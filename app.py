@@ -1,4 +1,5 @@
-# Degen Sim Lab — app v64
+# Degen Sim Lab — app v65
+# v65: NFL now matches the NBA logic from v64: (1) non-QB absences 48h+ old count half toward the power-blend guard (NFL injury reports carry a date, now shown as 'reported Xh ago' in the AI facts too); a QB1 absence always counts in full. (2) The stress test cuts injury presets by only 25% (not 50%) when a starter's absence is under 3h old; weather and regression are still halved.
 # v64: (1) Trade-pending / not-injury-related players are no longer treated as injured starters: no injury preset, no lost impact, tagged in the report, and a roster change by trade zeroes the power blend with its own note. (2) NBA lost impact for absences 72h+ old counts half (the line and Last-3 stats already reflect them). (3) NBA stress test cuts injury presets by only 25% (not 50%) when a starter/star's absence is under 3h old; the rest card is still halved. (4) Stress test is skipped (copied from full model) when no hand-set adjustment is active, which removes overtime noise. (5) GameLog saves full-model tier/% columns and the calibration box shows how the plays the stress test cut actually did.
 # v63: Stress-tested numbers everywhere you share a pick: the ATS cover and Total boxes now show the stress-tested % (each side's lower number), the copy-report lists full model -> stress-tested for the spread and total plus what was halved, the power weight and the gap breakdown, and the tweet says 'stress-tested'. Moneyline / projected score / model line stay full-model and are labeled that way.
 # v62: The top bet card, edge, progress bar, tweet and GameLog now show the STRESS-TESTED win probability (the lower of the full model and the 'hand-set adjustments halved' run), and the best play is the side with the best stress-tested probability. The full-model number is still shown in the cover / total boxes and the stress-test line.
@@ -966,6 +967,7 @@ def annotate_injuries(plist, team_full=""):
     for p in plist:
         q = dict(p)
         q["avail"] = "n/a"
+        q["age"] = _age_hours(q.get("date"))               # v65: report age (hours), used by the power guard, the stress test and the AI facts
         if q["status"].lower() in ["out", "doubtful"]:
             prof = player_snap_profile(snaps_df, q["name"], abbrs) if (snaps_df is not None and abbrs) else None
             if prof is None:
@@ -1257,6 +1259,21 @@ def _nba_lost_impact(plist):
                 pass
     return float(min(1.0, mins / 240.0 / 0.20))
 
+NFL_LOST_OLD_HOURS = 48.0   # v65: NFL lines absorb a report within about two days (hand-set guess)
+NFL_LOST_OLD_W = 0.5        # v65: so an older non-QB absence counts half toward the power-blend guard
+NFL_STRESS_KEEP = 0.5       # stress test keeps this share of an injury preset
+NFL_STRESS_KEEP_FRESH = 0.75  # v65: ...but 75% when a starter's absence is under 3h old (real unpriced news; hand-set guess)
+
+def _nfl_fresh_news(plist):
+    """A starter (or QB1) ruled Out / Doubtful in the last 3 hours, and not a long-term absence."""
+    for p in plist or []:
+        if str(p.get("status", "")).lower() not in ("out", "doubtful") or p.get("avail") == "long":
+            continue
+        a = p.get("age")
+        if a is not None and a <= NBA_BREAKING_HOURS and (p.get("role") == "starter" or (p.get("pos") == "QB" and p.get("role") in ("starter", "rotation"))):
+            return True
+    return False
+
 def _nfl_lost_impact(plist):
     """0..1. QB1 out = 1.0; skill / OL starter 0.25 (rotation 0.08); defensive starter 0.15 (rotation 0.05). Long-term absences are skipped.
     These values are hand-set guesses, like the injury presets."""
@@ -1267,6 +1284,7 @@ def _nfl_lost_impact(plist):
         if p.get("avail") == "long":
             continue
         pos, role = p.get("pos"), p.get("role")
+        _w = NFL_LOST_OLD_W if (pos != "QB" and p.get("age") is not None and p["age"] >= NFL_LOST_OLD_HOURS) else 1.0     # v65
         if pos == "QB":
             if role in ("starter", "rotation") or p.get("avail") == "unknown":
                 tot += 1.0
@@ -1274,9 +1292,9 @@ def _nfl_lost_impact(plist):
         if role not in ("starter", "rotation"):
             continue
         if pos in OL_POS or pos in SKILL_POS:
-            tot += 0.25 if role == "starter" else 0.08
+            tot += (0.25 if role == "starter" else 0.08) * _w
         elif pos in DEF_POS:
-            tot += 0.15 if role == "starter" else 0.05
+            tot += (0.15 if role == "starter" else 0.05) * _w
     return float(min(1.0, tot))
 
 def _power_weight(*lost):
@@ -3560,8 +3578,10 @@ with tab_sim:
                 f"Under {ou_tot}": un_p
             }
             # v58 stress test: same draws, hand-set adjustments (wind, regression, injury presets) cut in half
-            am_s = max(3.0, vw * a_veg + (1 - vw) * a_pwr - pace_d * 0.225 + 0.5 * (wind / 2.0 + reg_a + a_net_inj))
-            hm_s = max(3.0, vw * h_veg + (1 - vw) * h_pwr - pace_d * 0.225 + 0.5 * (wind / 2.0 + reg_h + h_net_inj))
+            _fresh_inj = _nfl_fresh_news(a_plist) or _nfl_fresh_news(h_plist)
+            _k_inj = NFL_STRESS_KEEP_FRESH if _fresh_inj else NFL_STRESS_KEEP        # v65: fresh starter news gets a lighter haircut
+            am_s = max(3.0, vw * a_veg + (1 - vw) * a_pwr - pace_d * 0.225 + 0.5 * (wind / 2.0 + reg_a) + _k_inj * a_net_inj)
+            hm_s = max(3.0, vw * h_veg + (1 - vw) * h_pwr - pace_d * 0.225 + 0.5 * (wind / 2.0 + reg_h) + _k_inj * h_net_inj)
             if abs(wind) + abs(reg_a) + abs(reg_h) + abs(a_net_inj) + abs(h_net_inj) > 0:
                 sa_s, sh_s = run_game_sim(am_s, hm_s, a_sd_eff, h_sd_eff, corr, z1, z2, rng, n_sims)
                 raw_ac_s, raw_ov_s = cover_over_pcts(sa_s, sh_s, h_sprd, ou_tot)
@@ -3577,7 +3597,7 @@ with tab_sim:
             bp_half = bets_s[list(bets.keys()).index(bb)]
             edge_vs_be = bp - 52.4
             _started = _game_started(_sg.get("dt"))
-            _half_names = (["weather"] if wind != 0 else []) + (["injury presets"] if (abs(a_net_inj) + abs(h_net_inj)) > 0 else []) \
+            _half_names = (["weather"] if wind != 0 else []) + (["injury presets" + (" (only 25% cut: fresh news)" if _fresh_inj else "")] if (abs(a_net_inj) + abs(h_net_inj)) > 0 else []) \
                 + (["red-zone / turnover regression"] if (abs(reg_a) + abs(reg_h)) > 0.05 else [])
             tier_num, tr_lbl, why = _gate_tier(bp_full, bp_half, _started, _half_names)
 
@@ -3789,7 +3809,7 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v64. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v65. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **NFL regression terms (v61):** The red-zone / turnover regression is halved and capped at +/-1.5 points per team (`NFL_REG_WEIGHT`, `NFL_REG_CAP`). A backup or third-string QB who is out (no snap history) no longer triggers the QB1 Out suggestion.
     * **Injury presets and the total (v59):** An injury preset keeps its full effect on the point margin, but only half of its effect on the combined total (`NFL_INJ_TOTAL_PASS = 0.5`), so one deduction can't create an Under on its own.
     * **True tiers (v58):** Every play is stress-tested: the sim is re-run with the hand-set adjustments (wind, injury presets, regression) cut in half, and the tier uses the lower of the two win probabilities. A game that has kicked off is never a play.
