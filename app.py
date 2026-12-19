@@ -1,4 +1,5 @@
-# Degen Sim Lab — app v65
+# Degen Sim Lab — app v66
+# v66: (1) Tier 2b Lean: a stress-tested 52.9–53.5% play is labeled a small Lean (still Tier 3 internally, so cards/logs/colors are unchanged); the tweet says Lean and the GameLog calibration box tracks Leans separately. (2) An Out player whose ESPN report is 30+ days old (720h) is treated as long-term already in the stats (NBA and NFL) — fixes e.g. a player out since August being counted as a fresh starter absence.
 # v65: NFL now matches the NBA logic from v64: (1) non-QB absences 48h+ old count half toward the power-blend guard (NFL injury reports carry a date, now shown as 'reported Xh ago' in the AI facts too); a QB1 absence always counts in full. (2) The stress test cuts injury presets by only 25% (not 50%) when a starter's absence is under 3h old; weather and regression are still halved.
 # v64: (1) Trade-pending / not-injury-related players are no longer treated as injured starters: no injury preset, no lost impact, tagged in the report, and a roster change by trade zeroes the power blend with its own note. (2) NBA lost impact for absences 72h+ old counts half (the line and Last-3 stats already reflect them). (3) NBA stress test cuts injury presets by only 25% (not 50%) when a starter/star's absence is under 3h old; the rest card is still halved. (4) Stress test is skipped (copied from full model) when no hand-set adjustment is active, which removes overtime noise. (5) GameLog saves full-model tier/% columns and the calibration box shows how the plays the stress test cut actually did.
 # v63: Stress-tested numbers everywhere you share a pick: the ATS cover and Total boxes now show the stress-tested % (each side's lower number), the copy-report lists full model -> stress-tested for the spread and total plus what was halved, the power weight and the gap breakdown, and the tweet says 'stress-tested'. Moneyline / projected score / model line stay full-model and are labeled that way.
@@ -982,6 +983,8 @@ def annotate_injuries(plist, team_full=""):
                     q["avail"] = "recent"
                 else:
                     q["avail"] = "new"
+        if q["status"].lower() == "out" and q.get("age") is not None and q["age"] >= NFL_LONG_REPORT_HOURS and q.get("avail") != "long":
+            q["avail"], q["long_by_age"] = "long", True      # v66
         out.append(q)
     return out
 
@@ -1259,6 +1262,7 @@ def _nba_lost_impact(plist):
                 pass
     return float(min(1.0, mins / 240.0 / 0.20))
 
+NFL_LONG_REPORT_HOURS = 720.0   # v66: an Out report 30+ days old is a long-term absence already in the stats
 NFL_LOST_OLD_HOURS = 48.0   # v65: NFL lines absorb a report within about two days (hand-set guess)
 NFL_LOST_OLD_W = 0.5        # v65: so an older non-QB absence counts half toward the power-blend guard
 NFL_STRESS_KEEP = 0.5       # stress test keeps this share of an injury preset
@@ -1341,6 +1345,8 @@ def _game_started(dt_utc):
     except Exception:
         return False
 
+LEAN_MIN = 52.9   # v66: stress-tested probability where a Tier 3 play becomes a small "Tier 2b Lean" (hand-set; break-even is 52.4%)
+
 def _gate_tier(bp, bp_half, started=False, adj_names=None):
     """v62: (tier, label, why). `bp` is the FULL-model win probability; the tier and the card use the LOWER of it and the stress-tested one
     (hand-set adjustments halved), so a play that exists only because of guessed rest / injury / weather / regression numbers is not Tier 1 or 2."""
@@ -1352,6 +1358,10 @@ def _gate_tier(bp, bp_half, started=False, adj_names=None):
     raw_t, t = _tier_of(bp), _tier_of(eff)
     adj = " and ".join(adj_names) if adj_names else "hand-set adjustments"
     full_txt = "" if bp_half is None or abs(bp - eff) < 0.05 else f" (full model {bp:.1f}%, shown lower after halving the {adj})"
+    if t == 3 and eff >= LEAN_MIN:
+        why = (f"Stress-tested {eff:.1f}% beats -110 break-even (52.4%) by +{edge:.1f}% but is under the 53.5% playable line — a small Lean "
+               f"(small stake at most; the GameLog tracks Leans separately){full_txt}.")
+        return 3, "Tier 2b · Lean (52.9–53.5%)", why
     if t == 1:
         why = f"Stress-tested {eff:.1f}% clears the 56.0% Tier 1 threshold and beats -110 break-even (52.4%) by +{edge:.1f}%{full_txt}."
     elif t == 2:
@@ -1492,6 +1502,18 @@ def render_calibration_box(LK):
                        f"If this stays well above 52.4% over 100+ plays, the stress-test haircut is too strict; if it sits near or below, leave it.")
         else:
             st.caption("✂️ No graded plays yet that the stress test cut from Tier 1/2 — log every game (including passes) so this fills in.")
+        lean = []
+        for _, rw in df[df["Status"] == "Graded"].iterrows():
+            for tc, pc, rc in (("Spread Tier", "Spread Pick %", "Spread Result"), ("Total Tier", "Total Pick %", "Total Result")):
+                try:
+                    if rw[rc] in ("HIT", "MISS") and int(rw[tc]) == 3 and LEAN_MIN <= float(rw[pc]) < 53.5:
+                        lean.append(1.0 if rw[rc] == "HIT" else 0.0)
+                except (TypeError, ValueError):
+                    pass
+        if lean:
+            st.caption(f"🟡 Tier 2b Leans (52.9–53.5%): {len(lean)} graded, {sum(lean) / len(lean) * 100.0:.0f}% hit (break-even is 52.4%). Under about 100 Leans this is noise.")
+        else:
+            st.caption("🟡 No graded Tier 2b Leans yet.")
         sc = pd.to_numeric(df["Spread CLV"], errors="coerce").dropna()
         tc_ = pd.to_numeric(df["Total CLV"], errors="coerce").dropna()
         if len(sc) or len(tc_):
@@ -1764,7 +1786,9 @@ def build_tweet(r, week_label="", emoji="🏈", league="NFL"):
     head = f"{emoji} {r['at']} @ {r['ht']}" + (f" · {_tag}" if _tag else "")
     proj = f"Proj (full model): {r['at']} {r['pa']:.1f} – {r['ht']} {r['ph']:.1f}"
     model = f"Full-model line: {r['ht']} {r['ps']:+.1f} (Vegas {r['hs']:+.1f}) | Total {r['pt']:.1f} (O/U {r['ou']})"
-    if r["tier_num"] == 3:
+    if r["tier_num"] == 3 and str(r.get("tr", "")).startswith("Tier 2b"):
+        play = f"🎯 Lean (small stake): {r['bb']} — {r['bp']:.1f}% stress-tested · Tier 2b · edge {r['edge']:+.1f}% vs 52.4% BE"
+    elif r["tier_num"] == 3:
         play = f"🎯 Official play: PASS (best lean {r['bb']} {r['bp']:.1f}% stress-tested, edge {r['edge']:+.1f}% vs 52.4% BE)"
     else:
         play = f"🎯 {r['bb']} — {r['bp']:.1f}% stress-tested win prob · Tier {r['tier_num']} · edge {r['edge']:+.1f}% vs 52.4% BE"
@@ -2172,6 +2196,7 @@ def _age_txt(age):
 
 _LONG_NOTE = re.compile(r"season|indefinite|surgery|weeks|months|extended|rehab|recover|torn|rupture|fractur|expected to miss|return", re.I)
 NBA_BREAKING_HOURS = 3.0
+NBA_LONG_REPORT_HOURS = 720.0   # v66: an Out report 30+ days old is a long-term absence already in the stats
 _TRADE_NOTE = re.compile(r"trade[- ]pending|pending trade|not injury[- ]related|newly acquired|acquired (?:in|via) (?:a )?trade", re.I)
 
 @st.cache_resource
@@ -2229,6 +2254,8 @@ def nba_annotate(plist, team_gp=None, team_short=None):
                     q["avail"] = "long" if (big and (long_note or not q["fresh"])) else "active"
                 else:
                     q["avail"] = "active"
+        if q["status"] == "Out" and q.get("age") is not None and q["age"] >= NBA_LONG_REPORT_HOURS and q.get("avail") != "long":
+            q["avail"], q["breaking"], q["long_by_age"] = "long", False, True      # v66
         out.append(q)
     return out
 
@@ -3809,7 +3836,7 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v65. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v66. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **NFL regression terms (v61):** The red-zone / turnover regression is halved and capped at +/-1.5 points per team (`NFL_REG_WEIGHT`, `NFL_REG_CAP`). A backup or third-string QB who is out (no snap history) no longer triggers the QB1 Out suggestion.
     * **Injury presets and the total (v59):** An injury preset keeps its full effect on the point margin, but only half of its effect on the combined total (`NFL_INJ_TOTAL_PASS = 0.5`), so one deduction can't create an Under on its own.
     * **True tiers (v58):** Every play is stress-tested: the sim is re-run with the hand-set adjustments (wind, injury presets, regression) cut in half, and the tier uses the lower of the two win probabilities. A game that has kicked off is never a play.
