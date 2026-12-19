@@ -1,4 +1,5 @@
-# Degen Sim Lab — app v66
+# Degen Sim Lab — app v67
+# v67: NFL injury report dates now use first-seen tracking like the NBA (ESPN re-dates an entry when game-day inactives post, which made old absences look like breaking news and wrongly triggered the lighter 25% stress haircut). A re-listed absence keeps the earliest date this server saw; a date 6+ days later counts as a new episode. The AI facts say when a date was reset.
 # v66: (1) Tier 2b Lean: a stress-tested 52.9–53.5% play is labeled a small Lean (still Tier 3 internally, so cards/logs/colors are unchanged); the tweet says Lean and the GameLog calibration box tracks Leans separately. (2) An Out player whose ESPN report is 30+ days old (720h) is treated as long-term already in the stats (NBA and NFL) — fixes e.g. a player out since August being counted as a fresh starter absence.
 # v65: NFL now matches the NBA logic from v64: (1) non-QB absences 48h+ old count half toward the power-blend guard (NFL injury reports carry a date, now shown as 'reported Xh ago' in the AI facts too); a QB1 absence always counts in full. (2) The stress test cuts injury presets by only 25% (not 50%) when a starter's absence is under 3h old; weather and regression are still halved.
 # v64: (1) Trade-pending / not-injury-related players are no longer treated as injured starters: no injury preset, no lost impact, tagged in the report, and a roster change by trade zeroes the power blend with its own note. (2) NBA lost impact for absences 72h+ old counts half (the line and Last-3 stats already reflect them). (3) NBA stress test cuts injury presets by only 25% (not 50%) when a starter/star's absence is under 3h old; the rest card is still halved. (4) Stress test is skipped (copied from full model) when no hand-set adjustment is active, which removes overtime noise. (5) GameLog saves full-model tier/% columns and the calibration box shows how the plays the stress test cut actually did.
@@ -949,6 +950,25 @@ def _role_from_share(share):
         return None
     return "starter" if share >= 60 else ("rotation" if share >= 30 else "depth")
 
+def _nfl_effective_date(team_full, q):
+    """v67: ESPN re-dates an entry when game-day inactives post. Keep the earliest date this server saw for (team, player, status);
+    a date more than 6 days newer than the stored one is treated as a new episode."""
+    seen = _nba_first_seen_store()
+    key = ("NFL", str(team_full), str(q.get("name")), str(q.get("status")).lower())
+    cur, prev = q.get("date"), seen.get(key)
+    a_cur = _age_hours(cur)
+    if prev is None:
+        seen[key] = cur
+        return cur, False
+    a_prev = _age_hours(prev)
+    if a_prev is not None and a_cur is not None and a_prev - a_cur > 144.0:
+        seen[key] = cur
+        return cur, False
+    if a_prev is not None and (a_cur is None or a_prev > a_cur + 0.05):
+        return prev, True
+    seen[key] = cur
+    return cur, False
+
 def annotate_injuries(plist, team_full=""):
     """Tags each Out/Doubtful player: long (2+ missed games / no snaps), recent (1 missed game), new (played last game), plus snap-share role."""
     out = []
@@ -968,7 +988,8 @@ def annotate_injuries(plist, team_full=""):
     for p in plist:
         q = dict(p)
         q["avail"] = "n/a"
-        q["age"] = _age_hours(q.get("date"))               # v65: report age (hours), used by the power guard, the stress test and the AI facts
+        _ed, _rel = _nfl_effective_date(team_full, q) if q["status"].lower() in ["out", "doubtful"] else (q.get("date"), False)
+        q["age"], q["relisted"] = _age_hours(_ed), _rel     # v65/v67: report age (hours, first-seen date), used by the power guard, the stress test and the AI facts
         if q["status"].lower() in ["out", "doubtful"]:
             prof = player_snap_profile(snaps_df, q["name"], abbrs) if (snaps_df is not None and abbrs) else None
             if prof is None:
@@ -2857,6 +2878,9 @@ def render_nba(banner_ph):
             if _pnote:
                 st.caption("⚖️ " + _pnote)
             _tip_warn((g_info or {}).get("dt"))
+            _rl = [p.get("name") for p in (a_plist + h_plist) if p.get("relisted")]
+            if _rl:
+                ai_facts.append(f"Date reset: ESPN re-dated {', '.join(str(x) for x in _rl[:6])}, but they were already listed Out earlier, so this is not new news.")
             ai_news = [(fmt(away_t), (g_info or {}).get("away_id")), (fmt(home_t), (g_info or {}).get("home_id"))]
 
             if st.button("🚀 Run 10,000 Simulations", type="primary", use_container_width=True, key="nba_run"):
@@ -3092,7 +3116,7 @@ def ai_inj_summary(plist):
         if p.get("trade"):
             bits.append("[trade pending — not an injury; roster changed]")
         if p.get("age") is not None:
-            bits.append("[" + _age_txt(p["age"]) + (", BREAKING" if p.get("breaking") else "") + "]")
+            bits.append("[" + _age_txt(p["age"]) + (", BREAKING" if p.get("breaking") else "") + (", ESPN re-dated this entry; first seen earlier" if p.get("relisted") else "") + "]")
         out.append(" ".join(bits))
     return "; ".join(out) if out else "none listed"
 
@@ -3557,6 +3581,9 @@ with tab_sim:
             f"{away_t} ESPN injury notes: {ai_inj_notes(inj_data.get(a_full, [])) or 'none'}",
             f"{home_t} ESPN injury notes: {ai_inj_notes(inj_data.get(h_full, [])) or 'none'}",
         ]
+        _rl = [p.get("name") for p in (a_plist + h_plist) if p.get("relisted")]
+        if _rl:
+            ai_facts.append(f"Date reset: ESPN re-dated {', '.join(str(x) for x in _rl[:6])}, but they were already listed Out earlier, so this is not new news.")
         _sg = st.session_state["_slate_games"].get(f"{away_t}@{home_t}") or {}
         ai_news = [(away_t, _sg.get("away_id")), (home_t, _sg.get("home_id"))]
         if _pnote:
@@ -3836,7 +3863,7 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v66. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v67. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **NFL regression terms (v61):** The red-zone / turnover regression is halved and capped at +/-1.5 points per team (`NFL_REG_WEIGHT`, `NFL_REG_CAP`). A backup or third-string QB who is out (no snap history) no longer triggers the QB1 Out suggestion.
     * **Injury presets and the total (v59):** An injury preset keeps its full effect on the point margin, but only half of its effect on the combined total (`NFL_INJ_TOTAL_PASS = 0.5`), so one deduction can't create an Under on its own.
     * **True tiers (v58):** Every play is stress-tested: the sim is re-run with the hand-set adjustments (wind, injury presets, regression) cut in half, and the tier uses the lower of the two win probabilities. A game that has kicked off is never a play.
