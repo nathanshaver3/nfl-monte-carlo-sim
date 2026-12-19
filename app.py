@@ -1,4 +1,5 @@
-# Degen Sim Lab — app v63
+# Degen Sim Lab — app v64
+# v64: (1) Trade-pending / not-injury-related players are no longer treated as injured starters: no injury preset, no lost impact, tagged in the report, and a roster change by trade zeroes the power blend with its own note. (2) NBA lost impact for absences 72h+ old counts half (the line and Last-3 stats already reflect them). (3) NBA stress test cuts injury presets by only 25% (not 50%) when a starter/star's absence is under 3h old; the rest card is still halved. (4) Stress test is skipped (copied from full model) when no hand-set adjustment is active, which removes overtime noise. (5) GameLog saves full-model tier/% columns and the calibration box shows how the plays the stress test cut actually did.
 # v63: Stress-tested numbers everywhere you share a pick: the ATS cover and Total boxes now show the stress-tested % (each side's lower number), the copy-report lists full model -> stress-tested for the spread and total plus what was halved, the power weight and the gap breakdown, and the tweet says 'stress-tested'. Moneyline / projected score / model line stay full-model and are labeled that way.
 # v62: The top bet card, edge, progress bar, tweet and GameLog now show the STRESS-TESTED win probability (the lower of the full model and the 'hand-set adjustments halved' run), and the best play is the side with the best stress-tested probability. The full-model number is still shown in the cover / total boxes and the stress-test line.
 # v61: NFL fixes from the SF @ LAC run: (1) a backup / third-string QB who is out (no snap history) is no longer treated as QB1 Out, so the real injuries (starters out) get suggested again; (2) the Tier 3 downgrade text now names the adjustments that were actually halved; (3) the red-zone / turnover regression terms are halved and capped at +/-1.5 pts per team (NFL_REG_WEIGHT / NFL_REG_CAP) because they were creating most of the edge on their own.
@@ -1215,6 +1216,7 @@ LOG_COLS = [
     "Spread Side", "Spread Pick", "Spread Pick %", "Spread Tier",
     "Total Side", "Total Pick", "Total Pick %", "Total Tier",
     "Best Play", "Best Tier",
+    "Spread Pick % Full", "Spread Tier Full", "Total Pick % Full", "Total Tier Full", "Best Play % Full", "Best Tier Full",
     "Wind Setting", "Script Setting", "Away Injury", "Home Injury", "AI Verdict", "Pwr Wt %",
     "Final Away", "Final Home", "ML Result", "Spread Result", "Total Result",
     "Closing Spread", "Closing Total", "Spread CLV", "Total CLV",
@@ -1227,14 +1229,30 @@ def _tier_of(p):
 # ===================== v57: POWER-BLEND GUARD + GAMELOG TOOLS =====================
 POWER_BASE_W = 0.15     # normal weight of the TeamRankings power blend (the market gets the other 85%)
 
+NBA_LOST_OLD_HOURS = 72.0   # v64: an absence this old is already in the line and partly in Last-3 stats
+NBA_LOST_OLD_W = 0.5        # v64: so it counts half toward the power-blend guard (hand-set guess)
+NBA_STRESS_KEEP = 0.5       # stress test keeps this share of an injury preset
+NBA_STRESS_KEEP_FRESH = 0.75  # v64: ...but 75% when a star/starter absence is under 3h old (real unpriced news; hand-set guess)
+
+def _nba_trade_names(plist):
+    return [p.get("name") for p in (plist or []) if p.get("trade")]
+
+def _nba_fresh_news(plist):
+    return any(p.get("breaking") and p.get("role") in ("star", "starter") and p.get("status") in ("Out", "Doubtful") and not p.get("trade")
+               for p in (plist or []))
+
 def _nba_lost_impact(plist):
     """0..1. Out/Doubtful players who are NOT long-term (their absence is not already in the season stats) and play real minutes.
-    Minutes lost / 240, divided by 0.20 (20% of the team's minutes = full impact)."""
+    Minutes lost / 240, divided by 0.20 (20% of the team's minutes = full impact). v64: trade-pending players are skipped, and an absence
+    72h+ old counts half."""
     mins = 0.0
     for p in plist or []:
+        if p.get("trade"):
+            continue
         if p.get("status") in ("Out", "Doubtful") and p.get("avail") != "long" and p.get("role") in ("star", "starter", "rotation"):
             try:
-                mins += float(p.get("mpg") or 0.0)
+                _w = NBA_LOST_OLD_W if (p.get("age") is not None and p["age"] >= NBA_LOST_OLD_HOURS) else 1.0
+                mins += float(p.get("mpg") or 0.0) * _w
             except (TypeError, ValueError):
                 pass
     return float(min(1.0, mins / 240.0 / 0.20))
@@ -1443,6 +1461,19 @@ def render_calibration_box(LK):
             st.dataframe(pd.DataFrame(rows).set_index("Tier"), use_container_width=True)
             brier = float(((d["P"] / 100.0 - d["Hit"]) ** 2).mean())
             st.caption(f"Brier score {brier:.3f} (0.250 = a coin flip; lower is better). Under about 100 picks these rates are noisy.")
+        cut = []
+        for _, rw in df[df["Status"] == "Graded"].iterrows():
+            for tc, tf, rc in (("Spread Tier", "Spread Tier Full", "Spread Result"), ("Total Tier", "Total Tier Full", "Total Result")):
+                try:
+                    if rw[rc] in ("HIT", "MISS") and int(rw[tf]) < 3 and int(rw[tc]) == 3:
+                        cut.append(1.0 if rw[rc] == "HIT" else 0.0)
+                except (TypeError, ValueError):
+                    pass
+        if cut:
+            st.caption(f"✂️ Plays the stress test cut from Tier 1/2 to Tier 3: {len(cut)} graded, {sum(cut) / len(cut) * 100.0:.0f}% hit (break-even is 52.4%). "
+                       f"If this stays well above 52.4% over 100+ plays, the stress-test haircut is too strict; if it sits near or below, leave it.")
+        else:
+            st.caption("✂️ No graded plays yet that the stress test cut from Tier 1/2 — log every game (including passes) so this fills in.")
         sc = pd.to_numeric(df["Spread CLV"], errors="coerce").dropna()
         tc_ = pd.to_numeric(df["Total CLV"], errors="coerce").dropna()
         if len(sc) or len(tc_):
@@ -1486,6 +1517,9 @@ def build_log_row(r, game_date):
         "Spread Side": sp_side, "Spread Pick": sp_pick, "Spread Pick %": round(sp_eff, 1), "Spread Tier": (3 if r.get("started") else _tier_of(sp_eff)),
         "Total Side": tt_side, "Total Pick": tt_pick, "Total Pick %": round(tt_eff, 1), "Total Tier": (3 if r.get("started") else _tier_of(tt_eff)),
         "Best Play": r["bb"], "Best Tier": r["tier_num"],
+        "Spread Pick % Full": round(sp_pct, 1), "Spread Tier Full": (3 if r.get("started") else _tier_of(sp_pct)),
+        "Total Pick % Full": round(tt_pct, 1), "Total Tier Full": (3 if r.get("started") else _tier_of(tt_pct)),
+        "Best Play % Full": round(float(r.get("bp_full", r["bp"])), 1), "Best Tier Full": (3 if r.get("started") else _tier_of(float(r.get("bp_full", r["bp"])))),
         "Wind Setting": r.get("ctx_wind", ""), "Script Setting": r.get("ctx_script", ""),
         "Away Injury": r.get("ctx_a_inj", ""), "Home Injury": r.get("ctx_h_inj", ""),
         "AI Verdict": r.get("ai_verdict", ""),
@@ -2120,6 +2154,7 @@ def _age_txt(age):
 
 _LONG_NOTE = re.compile(r"season|indefinite|surgery|weeks|months|extended|rehab|recover|torn|rupture|fractur|expected to miss|return", re.I)
 NBA_BREAKING_HOURS = 3.0
+_TRADE_NOTE = re.compile(r"trade[- ]pending|pending trade|not injury[- ]related|newly acquired|acquired (?:in|via) (?:a )?trade", re.I)
 
 @st.cache_resource
 def _nba_first_seen_store():
@@ -2156,6 +2191,10 @@ def nba_annotate(plist, team_gp=None, team_short=None):
             q["fresh"] = age is not None and age <= 30.0
             long_note = bool(_LONG_NOTE.search(str(q.get("note", ""))))
             q["breaking"] = age is not None and age <= NBA_BREAKING_HOURS and not long_note
+            if _TRADE_NOTE.search(str(q.get("note", ""))):
+                q["trade"], q["avail"], q["breaking"] = True, "trade", False     # v64: new arrival who can't play yet — not an injury, no stats for this team
+                out.append(q)
+                continue
             prof = nba_player_profile(q.get("name"), team_short, q.get("id"))
             if prof is None:
                 q["avail"] = "unknown"
@@ -2176,11 +2215,15 @@ def nba_annotate(plist, team_gp=None, team_short=None):
     return out
 
 def nba_suggest_preset(plist):
-    outs = [p for p in plist if p["status"] in ("Out", "Doubtful")]
+    trd = [p for p in plist if p.get("trade")]
+    outs = [p for p in plist if p["status"] in ("Out", "Doubtful") and not p.get("trade")]
+    trd_msg = (f"{', '.join(p['name'] for p in trd[:4])} listed as trade pending — not an injury; the roster changed, so season ratings are stale.") if trd else ""
+    if not outs and trd:
+        return NBA_NEUTRAL_INJ, trd_msg
     if not outs:
         qn = [p for p in plist if p["status"] == "Questionable"]
         return NBA_NEUTRAL_INJ, (f"{len(qn)} day-to-day / questionable — monitor pregame." if qn else "No key players ruled out.")
-    live, notes = [], []
+    live, notes = [], ([trd_msg.rstrip(".")] if trd_msg else [])
     for p in outs:
         if p.get("avail") == "long":
             notes.append(f"{p['name']} out long-term (already in stats)")
@@ -2243,6 +2286,8 @@ def nba_render_injury_box(team_short, plist, sel_key):
                 if p.get("avail") == "long":
                     bits.append("long-term")
                 extra = " (" + ", ".join(bits) + ")"
+            if p.get("trade"):
+                extra = " (trade pending — not an injury)"
             rows.append(f"<span class='{cls}'>[{tag}]</span> {p['pos']} {p['name']}{extra}")
         more = f" (+{len(plist) - 6} more)" if len(plist) > 6 else ""
         body = " · ".join(rows) + more
@@ -2358,7 +2403,7 @@ def run_nba_sim(am, hm, a_sd, h_sd, corr, z1, z2, rng, n_sims):
         sa[ties] += np.where(sh[ties] == sa[ties], 1.0, 0.0)
     return sa, sh
 
-def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, script_lbl, rest_lbl, a_inj, h_inj, rng=None, n_sims=10000, ctx=None, pwr_w=POWER_BASE_W, started=False):
+def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, script_lbl, rest_lbl, a_inj, h_inj, rng=None, n_sims=10000, ctx=None, pwr_w=POWER_BASE_W, started=False, fresh_inj=False):
     """Full NBA run: model + market-only baseline on the same draws; returns the result dict the cards and GameLog use."""
     rng = rng if rng is not None else np.random.default_rng()
     a_sprd = 0.0 - h_sprd
@@ -2376,11 +2421,14 @@ def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, scrip
     vw = 1.0 - float(pwr_w)                            # v57: market weight; the power weight is reduced when key players are out
     am = max(80.0, vw * a_veg + (1 - vw) * a_pwr + rm_a + a_net)
     hm = max(80.0, vw * h_veg + (1 - vw) * h_pwr + rm_h + h_net)
-    am_s = max(80.0, vw * a_veg + (1 - vw) * a_pwr + 0.5 * (rm_a + a_net))      # stress test: hand-set adjustments halved
-    hm_s = max(80.0, vw * h_veg + (1 - vw) * h_pwr + 0.5 * (rm_h + h_net))
+    k_inj = NBA_STRESS_KEEP_FRESH if fresh_inj else NBA_STRESS_KEEP           # v64: fresh star/starter news gets a lighter haircut than a guessed preset
+    am_s = max(80.0, vw * a_veg + (1 - vw) * a_pwr + 0.5 * rm_a + k_inj * a_net)      # stress test: rest card halved, injury presets cut
+    hm_s = max(80.0, vw * h_veg + (1 - vw) * h_pwr + 0.5 * rm_h + k_inj * h_net)
+    _adj_on = abs(rm_a) > 0 or (abs(a_net) + abs(h_net)) > 0
     z1, z2 = rng.standard_normal(n_sims), rng.standard_normal(n_sims)
     sa, sh = run_nba_sim(am, hm, a_sd_eff, h_sd_eff, corr, z1, z2, rng, n_sims)
-    sa_s, sh_s = run_nba_sim(am_s, hm_s, a_sd_eff, h_sd_eff, corr, z1, z2, rng, n_sims)
+    if _adj_on:
+        sa_s, sh_s = run_nba_sim(am_s, hm_s, a_sd_eff, h_sd_eff, corr, z1, z2, rng, n_sims)
     sa_n, sh_n = run_nba_sim(a_veg, h_veg, a_sd_b, h_sd_b, corr, z1, z2, rng, n_sims)
     base_ac, base_ov = cover_over_pcts(sa_n, sh_n, h_sprd, ou_tot)
     shift_ats = float(np.clip(base_ac - 50.0, -8.0, 8.0))
@@ -2391,9 +2439,12 @@ def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, scrip
     a_cov = float(np.clip(raw_ac - shift_ats, 0.0, 100.0))
     ov_p = float(np.clip(raw_ov - shift_tot, 0.0, 100.0))
     h_cov, un_p = 100.0 - a_cov, 100.0 - ov_p
-    raw_ac_s, raw_ov_s = cover_over_pcts(sa_s, sh_s, h_sprd, ou_tot)
-    ac_s = float(np.clip(raw_ac_s - shift_ats, 0.0, 100.0))
-    ov_s = float(np.clip(raw_ov_s - shift_tot, 0.0, 100.0))
+    if _adj_on:
+        raw_ac_s, raw_ov_s = cover_over_pcts(sa_s, sh_s, h_sprd, ou_tot)
+        ac_s = float(np.clip(raw_ac_s - shift_ats, 0.0, 100.0))
+        ov_s = float(np.clip(raw_ov_s - shift_tot, 0.0, 100.0))
+    else:
+        ac_s, ov_s = a_cov, ov_p                        # v64: nothing hand-set to stress, so copy the full model (no overtime-draw noise)
     pa, ph = float(np.mean(sa)), float(np.mean(sh))
     bets_s = [ac_s, 100.0 - ac_s, ov_s, 100.0 - ov_s]
     bets = {f"{NBA_DISPLAY.get(away_t, away_t)} {a_sprd:+.1f}": a_cov, f"{NBA_DISPLAY.get(home_t, home_t)} {h_sprd:+.1f}": h_cov,
@@ -2404,7 +2455,7 @@ def nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd, scrip
     bp_full = bets[bb]
     bp_half = bets_s[list(bets.keys()).index(bb)]
     edge = bp - 52.4
-    half_names = (["rest card"] if abs(rm_a) > 0 else []) + (["injury presets"] if (abs(a_net) + abs(h_net)) > 0 else [])
+    half_names = (["rest card"] if abs(rm_a) > 0 else []) + (["injury presets" + (" (only 25% cut: fresh news)" if fresh_inj else "")] if (abs(a_net) + abs(h_net)) > 0 else [])
     tier, tr_lbl, why = _gate_tier(bp_full, bp_half, started, half_names)
 
     r = {"at": away_t, "ht": home_t, "as": a_sprd, "hs": h_sprd, "ou": ou_tot,
@@ -2735,8 +2786,18 @@ def render_nba(banner_ph):
                  "suggested": nba_suggest_preset(h_plist)[0], "why": nba_suggest_preset(h_plist)[1], "opts": {x: x for x in NBA_INJ_LABELS}},
             ]
             _lost_a, _lost_h = _nba_lost_impact(a_plist), _nba_lost_impact(h_plist)
+            _tr_a, _tr_h = _nba_trade_names(a_plist), _nba_trade_names(h_plist)
+            _inj_items = [(fmt(away_t), _lost_a), (fmt(home_t), _lost_h)]
+            if _tr_a:
+                _lost_a = 1.0
+            if _tr_h:
+                _lost_h = 1.0
             pwr_w = _power_weight(_lost_a, _lost_h)
-            _pnote = _power_note(pwr_w, [(fmt(away_t), _lost_a), (fmt(home_t), _lost_h)])
+            _pnote = _power_note(pwr_w, _inj_items)
+            if _tr_a or _tr_h:
+                _tm = ([f"{fmt(away_t)}: {', '.join(_tr_a)}"] if _tr_a else []) + ([f"{fmt(home_t)}: {', '.join(_tr_h)}"] if _tr_h else [])
+                _pnote = (f"Roster changed by trade ({'; '.join(_tm)} not yet playing, not injuries) — season ratings are stale, "
+                          f"so the power blend is set to 0% and the sim follows the market.")
             ai_facts = [
                 f"League: NBA ({slate['label']})",
                 f"Power-blend weight used: {pwr_w * 100:.0f}% (normal {POWER_BASE_W * 100:.0f}%)" + (f" — {_pnote}" if _pnote else ""),
@@ -2757,7 +2818,8 @@ def render_nba(banner_ph):
                 ctx = {"ctx_wind": rest_sel, "ctx_script": script_sel, "ctx_a_inj": a_inj, "ctx_h_inj": h_inj}
                 st.session_state["nba_res"] = nba_simulate(away_t, home_t, h_sprd, ou_tot, a_pwr, h_pwr, a_sd, h_sd,
                                                            script_sel, rest_sel, a_inj, h_inj, ctx=ctx, pwr_w=pwr_w,
-                                                           started=_game_started((g_info or {}).get("dt")))
+                                                           started=_game_started((g_info or {}).get("dt")),
+                                                           fresh_inj=(_nba_fresh_news(a_plist) or _nba_fresh_news(h_plist)))
 
             if st.session_state.get("nba_res"):
                 r = st.session_state["nba_res"]
@@ -2982,6 +3044,8 @@ def ai_inj_summary(plist):
             bits.append(f"[{extra}]")
         if p.get("avail") in ("long", "recent", "new"):
             bits.append(f"[{p['avail']}]")
+        if p.get("trade"):
+            bits.append("[trade pending — not an injury; roster changed]")
         if p.get("age") is not None:
             bits.append("[" + _age_txt(p["age"]) + (", BREAKING" if p.get("breaking") else "") + "]")
         out.append(" ".join(bits))
@@ -3498,10 +3562,13 @@ with tab_sim:
             # v58 stress test: same draws, hand-set adjustments (wind, regression, injury presets) cut in half
             am_s = max(3.0, vw * a_veg + (1 - vw) * a_pwr - pace_d * 0.225 + 0.5 * (wind / 2.0 + reg_a + a_net_inj))
             hm_s = max(3.0, vw * h_veg + (1 - vw) * h_pwr - pace_d * 0.225 + 0.5 * (wind / 2.0 + reg_h + h_net_inj))
-            sa_s, sh_s = run_game_sim(am_s, hm_s, a_sd_eff, h_sd_eff, corr, z1, z2, rng, n_sims)
-            raw_ac_s, raw_ov_s = cover_over_pcts(sa_s, sh_s, h_sprd, ou_tot)
-            ac_s = float(np.clip(raw_ac_s - shift_ats, 0.0, 100.0))
-            ov_s = float(np.clip(raw_ov_s - shift_tot, 0.0, 100.0))
+            if abs(wind) + abs(reg_a) + abs(reg_h) + abs(a_net_inj) + abs(h_net_inj) > 0:
+                sa_s, sh_s = run_game_sim(am_s, hm_s, a_sd_eff, h_sd_eff, corr, z1, z2, rng, n_sims)
+                raw_ac_s, raw_ov_s = cover_over_pcts(sa_s, sh_s, h_sprd, ou_tot)
+                ac_s = float(np.clip(raw_ac_s - shift_ats, 0.0, 100.0))
+                ov_s = float(np.clip(raw_ov_s - shift_tot, 0.0, 100.0))
+            else:
+                ac_s, ov_s = a_cov, ov_p                    # v64: nothing hand-set to stress, so copy the full model
             bets_s = [ac_s, 100.0 - ac_s, ov_s, 100.0 - ov_s]
             _eff = {k: min(v_, bets_s[i_]) for i_, (k, v_) in enumerate(bets.items())}     # v62: stress-tested probability per bet
             bb = max(_eff, key=_eff.get)
@@ -3722,7 +3789,7 @@ with tab_how:
     * **Copy X Post:** Under the tier card, **📋 Copy X / Twitter Post** gives a ready-to-paste post (projected score, model line and total, official play, win probability, edge vs break-even) kept under 280 characters.
     * **GameLog Export (iPhone-safe):** **📋 Copy / Export GameLog CSV** opens a box inside the GameLog tab. Tap its copy icon and paste into Notes or Files; **✕ Close** collapses it. A file download button is inside as a backup. Restore with the uploader.
     * **Auto-Grade:** **🔄 Auto-Grade Completed Games** pulls final scores from ESPN for every pending GameLog game and grades Moneyline, Spread and Total. Manual grading still works. The log also records the NFL week and the Weather, Script and Injury settings used.
-    * **Version:** v63. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
+    * **Version:** v64. Use **📋 Copy full report** at the bottom of the Simulate tab to copy everything on the page as plain text. After a run, tap **🤖 AI Review All Cards** for a Gemini second opinion (needs `GEMINI_API_KEY` in Secrets). It reads ESPN injury notes and team headlines for free; Google Search is optional and needs a billed Google project (`GEMINI_SEARCH = "on"`). Tap **🏀 NBA** under the banner for the NBA simulator (separate teams, lines, injuries and GameLog).
     * **NFL regression terms (v61):** The red-zone / turnover regression is halved and capped at +/-1.5 points per team (`NFL_REG_WEIGHT`, `NFL_REG_CAP`). A backup or third-string QB who is out (no snap history) no longer triggers the QB1 Out suggestion.
     * **Injury presets and the total (v59):** An injury preset keeps its full effect on the point margin, but only half of its effect on the combined total (`NFL_INJ_TOTAL_PASS = 0.5`), so one deduction can't create an Under on its own.
     * **True tiers (v58):** Every play is stress-tested: the sim is re-run with the hand-set adjustments (wind, injury presets, regression) cut in half, and the tier uses the lower of the two win probabilities. A game that has kicked off is never a play.
